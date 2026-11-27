@@ -520,8 +520,9 @@ The detail is in `docs/volumetric/TASKS.md` (M2) and the T9, T10 and T11 hand-of
      beer-powder `1 − 0.8 e^(−0.15 σ)` replaces the view-angle powder; sky light `E_sky/4π × (0.5 + 0.5h)` with
      `E_sky = π (0.029 horizon + 0.448 mid + 0.523 zenith)` (the gradient's bands integrated over the hemisphere); ground
      bounce `0.3/π × (E_sky + (1 − cov) E_sun cos) × e^(−τ↓) / 4π` with a 2-step march down. Dropped: T10's +100/+400 m AO
-     probes. **Kept (round 2):** the two-stream diffuse term 1/(1 + ¾τ(1 − g)) − e^(−τ) (stratus 1, cumulus 0.5): without
-     it C's noon deck read luma 0.25.
+     probes. **Kept for stratus (round 2):** the two-stream diffuse term 1/(1 + ¾τ(1 − g)) − e^(−τ): without it C's
+     noon deck read luma 0.25. **Not for cumulus (round 3):** at T10's 0.5 its 1/τ glow filled the shaded lobes (A's
+     bodyStd 0.104 → 0.067, below M2's 0.085); at 0 it reads 0.104 again.
 224. **Haze: 16 km, toward the horizon colour in the ray's azimuth** (skyGradient at ≤ 2° elevation, aureole
      included), so far clouds fade into the horizon, not into zenith blue. No photo references yet (T13): 16 km is from
      the brief's 12–20 km for humid Sylhet, pending the photo comparison.
@@ -541,5 +542,6 @@ The detail is in `docs/volumetric/TASKS.md` (M2) and the T9, T10 and T11 hand-of
      anti-aliased (sub-pixel jitter), so raw per-pixel p99 only measures edge aliasing.
 228. **cloudAtSun=edge: `SUN_CELL.edgeShift` 0.7 → 0.8.** The new march keeps the fringe the old one skipped: at 0.7
      B's disc centre read T 0.08–0.10 (needs 0.14–0.65), at 0.8 0.36–0.45 on every tier, at 0.9 0.74–0.85.
-229. **Tier GPU cost rose** (`lab:gpu`, T12 run): desktop high layered ~4.9–5.1 ms (M2 3.5–3.9), still OVER 2.5;
-     mobile low layered 1.2–1.8 ms + compositor, under 3. T14 owns the temporal side (4×4 reuse).
+229. **Tier GPU cost rose** (`lab:gpu`, `.shots/volumetric-lab/T12/gpu.json`): desktop high layered A / B / C
+     5.49 / 4.36 / 3.84 ms (M2 3.52 / 3.67 / 3.94), still OVER 2.5; mobile low layered 2.00 / 1.79 / 0.90 ms + compositor
+     0.7–0.8, under 3 (A at 2.84 is tight). T14 owns the temporal side (4×4 reuse).
