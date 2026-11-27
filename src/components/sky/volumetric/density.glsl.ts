@@ -45,10 +45,10 @@ const float DENSITY_DETAIL_AMOUNT = 1.0;
 const float DENSITY_DETAIL_AMOUNT_STRATUS = 0.5;
 // Layer depth (km) above the base for each type: stratus a thin deck, cumulus to VOL_CLOUD_TOP, Cb to VOL_CB_TOP.
 const float DENSITY_DEPTH_STRATUS = 0.6;
-// T13's base altitude: the map's A shifts each sample's base and profile by (A − 0.5) × this many km. DENSITY_BASE_ALT
-// is 0 until T13's A lands (A is a constant 1 before it, which would read as +0.3 km).
+// T13's base altitude: the map's A shifts each sample's base and profile by (A − 0.5) × this many km (A = 0.5 is no
+// shift; T13 encodes ±0.3 km, cumulus ±0.25, Cb ±0.2, stratus ±0.08). On since the T13 merge; 0 ignores A.
 const float DENSITY_BASE_ALT_KM = 0.6;
-#define DENSITY_BASE_ALT 0
+#define DENSITY_BASE_ALT 1
 // Mip LOD (T10): log2(footprint / texel), footprint = distance × the display's pixel angle (T12: uViewport, so the
 // ground truth and the real-time path see the same density, whatever the cloud target's scale).
 // As DETAIL's LOD runs from LO to HI its fbm fades to MEAN, what its mips converge to (T10).
