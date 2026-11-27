@@ -7,7 +7,7 @@ const at = (p: Partial<LabState>): LabState => ({ ...LAB_DEFAULTS, ...p });
 
 describe("outputFor", () => {
   it("defaults to the layered output with the lifted alpha (T11's recommendation)", () => {
-    expect(outputFor(LAB_DEFAULTS)).toEqual({ mode: "layered", scale: null, sOut: null, lift: true, clampViz: false, hold: false });
+    expect(outputFor(LAB_DEFAULTS)).toEqual({ mode: "layered", scale: null, sOut: null, lift: true, clampViz: false, hold: false, gt: false });
   });
 
   it("reads the single output, which ignores the layered switches", () => {
@@ -23,6 +23,7 @@ describe("outputFor", () => {
       lift: false,
       clampViz: true,
       hold: true,
+      gt: false,
     });
   });
 
@@ -30,6 +31,12 @@ describe("outputFor", () => {
     expect(outputFor(at({ out: "single", hold: 1 }))).toEqual({ ...SINGLE_OUTPUT, hold: true });
     expect(outputFor(at({ scale: 1 })).scale).toBe(1);
     expect(outputFor(at({ out: "single", scale: 0.5 })).scale).toBe(0.5);
+  });
+
+  it("draws the ground truth (T12) with the single output at scale 1, whatever the other switches", () => {
+    expect(outputFor(at({ gt: 1 }))).toEqual({ ...SINGLE_OUTPUT, scale: 1, gt: true });
+    expect(outputFor(at({ gt: 1, out: "layered", scale: 0.35, hold: 1 }))).toEqual({ ...SINGLE_OUTPUT, scale: 1, gt: true });
+    expect(sameOutput(outputFor(at({ gt: 1 })), outputFor(at({ accum: 64, scale: 1 })))).toBe(false);
   });
 
   it("draws a reference render (accum > 0) and a debug view with the single output", () => {

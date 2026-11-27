@@ -22,14 +22,16 @@
  *   4. layered    every frame, at s_out: reprojectLayered (A = 1 − T, C = D(c + T·b) − T·D(b))
  */
 import { blueNoise } from "@/lib/sky/volumetric/noise";
-import { assembleFragment, VERTEX_SHADER } from "./assemble";
+import { assembleFragment, GT_MARKER, VERTEX_SHADER } from "./assemble";
 import {
   CLOUD_UNIFORMS,
+  GEOMETRY,
   TEXTURE_UNITS,
   TIERS,
   type BackgroundLayer,
   type CloudPipeline,
   type CloudUniforms,
+  type Vec3,
   type LabState,
   type PassContext,
   type PipelineOutput,
@@ -65,6 +67,9 @@ const VEL_GRID: [number, number] = [64, 36];
 /** Slack (ms) so a 60 Hz display marches every 4th frame instead of alternating 3 and 5; the mean stays ≤ hz. */
 const MARCH_SLACK_MS = 4;
 const UNIT = { march: 4, history: 5, clouds: 6, vel: 7, bg: 8, display: 9 } as const;
+/** T12: the Beer shadow map's atlas (10 and 11 are the review mean's, renderer.ts) and the GT image. */
+const BSM_UNIT = 12;
+const GT_UNIT = 13;
 type Unit = keyof typeof UNIT;
 const SAMPLER: Record<Unit, string> = { march: "uRpMarch", history: "uRpHistory", clouds: "uRpClouds", vel: "uRpVel", bg: "uRpBg", display: "uRpDisplay" };
 
@@ -136,7 +141,7 @@ void main() {
 
 // ─── Output mode (T11) ────────────────────────────────────────────────────────────────────────────────────────────
 
-export const SINGLE_OUTPUT: PipelineOutput = { mode: "single", scale: null, sOut: null, lift: false, clampViz: false, hold: false };
+export const SINGLE_OUTPUT: PipelineOutput = { mode: "single", scale: null, sOut: null, lift: false, clampViz: false, hold: false, gt: false };
 
 /**
  * The pipeline's output for a lab state (M2: from LabState, which replaced T11's URL reading). A reference render
@@ -145,14 +150,16 @@ export const SINGLE_OUTPUT: PipelineOutput = { mode: "single", scale: null, sOut
  * which an e2e reading the transmittance view caught). Outside layered mode the layered switches don't apply.
  */
 export function outputFor(s: LabState): PipelineOutput {
-  const base = { scale: s.scale, hold: s.hold === 1 };
+  // T12: the ground truth is always the single output at scale 1 (parseLabState also forces it in the state).
+  if (s.gt === 1) return { ...SINGLE_OUTPUT, scale: 1, gt: true };
+  const base = { scale: s.scale, hold: s.hold === 1, gt: false };
   if (s.out !== "layered" || s.accum > 0 || s.debug !== "") return { ...SINGLE_OUTPUT, ...base };
   return { mode: "layered", ...base, sOut: s.sout, lift: s.lift === 1, clampViz: s.clampviz === 1 };
 }
 
 /** Whether one pipeline serves both outputs. If not, createPipeline again; a different mode also needs a new context. */
 export const sameOutput = (a: PipelineOutput, b: PipelineOutput): boolean =>
-  a.mode === b.mode && a.scale === b.scale && a.sOut === b.sOut && a.lift === b.lift && a.clampViz === b.clampViz && a.hold === b.hold;
+  a.mode === b.mode && a.scale === b.scale && a.sOut === b.sOut && a.lift === b.lift && a.clampViz === b.clampViz && a.hold === b.hold && a.gt === b.gt;
 
 /** The layered cloud canvas's drawing buffer for a full drawing buffer and s_out. */
 export function layeredSize(width: number, height: number, sOut: number): [number, number] {
@@ -279,6 +286,8 @@ export type VolPipeline = CloudPipeline;
  * (T11), which also needs `background`, the background layer.
  */
 export function createPipeline(gl: WebGL2RenderingContext, tier: QualityTier, output: PipelineOutput = SINGLE_OUTPUT, background: BackgroundLayer | null = null): VolPipeline {
+  if (output.gt) return createGtPipeline(gl);
+  const bsm = createBsm(gl, tier);
   // The cloud target's scale: the tier's, or the review's (LabState.scale, T10).
   const scale = output.scale ?? TIERS[tier].scale;
   const layered = output.mode === "layered";
@@ -356,7 +365,7 @@ export function createPipeline(gl: WebGL2RenderingContext, tier: QualityTier, ou
    * pass's own target gets a stand-in, so no pass has a feedback loop. Every pass overwrites its whole target, so
    * it clears first: a tile-based GPU then never loads the old contents.
    */
-  const pass = (ctx: PassContext, key: string, main: string, out: Target, u: Record<string, number | [number, number]> = {}, overrides: Partial<CloudUniforms> = {}) => {
+  const pass = (ctx: PassContext, key: string, main: string, out: Target, u: Record<string, number | [number, number]> = {}, overrides: Partial<CloudUniforms> = {}, extra?: (p: WebGLProgram) => void) => {
     const p = ctx.program(key, main);
     gl.bindFramebuffer(gl.FRAMEBUFFER, out.fbo);
     gl.viewport(0, 0, out.w, out.h);
@@ -377,6 +386,7 @@ export function createPipeline(gl: WebGL2RenderingContext, tier: QualityTier, ou
       if (Array.isArray(v)) gl.uniform2i(l, v[0], v[1]);
       else gl.uniform1f(l, v);
     }
+    extra?.(p);
     ctx.fullscreen();
   };
 
@@ -388,7 +398,7 @@ export function createPipeline(gl: WebGL2RenderingContext, tier: QualityTier, ou
     // advances once per 4-march cycle: each pixel then sees the golden-ratio sequence once per update, and no pixel
     // of a block is biased against the others (a per-march uFrame leaves a 2×2 checker on thin cloud).
     // uResolution is the cloud target's.
-    pass(ctx, "march", MARCH_MAIN, t!.march, { uRpOffset: offset }, { uResolution: [prev.w, prev.h], uFrame: Math.floor(marches / 4) });
+    pass(ctx, "march", MARCH_MAIN, t!.march, { uRpOffset: offset }, { uResolution: [prev.w, prev.h], uFrame: Math.floor(marches / 4) }, (p) => bsm.bind(p, ctx));
     pass(ctx, "resolve", RESOLVE_MAIN, next, {
       uRpOffset: offset,
       uRpDt: valid ? Math.max(0, ctx.frame.time - resolvedAt) : 0,
@@ -411,13 +421,16 @@ export function createPipeline(gl: WebGL2RenderingContext, tier: QualityTier, ou
       resize(ctx.width, ctx.height);
       const reset = !valid;
       if (reset) {
-        // A complete first image: all four offsets now, each replacing what it covers.
+        // A complete first image: every stale shadow cascade, then all four offsets, each replacing what it covers.
+        bsm.update(ctx, true);
         clock.reset();
         sinceReset = 0;
         for (let i = 0; i < 4; i++) marchAndResolve(ctx);
       }
       const marched = clock.due(ctx.frame.nowMs) && !reset;
       if (marched) marchAndResolve(ctx);
+      // At most one stale shadow cascade, and never on a march frame (T12).
+      else if (!reset) bsm.update(ctx, false);
       if (reset) pass(ctx, "velocity", VELOCITY_MAIN, t!.vel);
       const bgDue = marched && marches % BG_EVERY === 0;
       const dt = { uRpDt: Math.max(0, ctx.frame.time - resolvedAt) };
@@ -442,6 +455,275 @@ export function createPipeline(gl: WebGL2RenderingContext, tier: QualityTier, ou
     },
     dispose() {
       freeAll();
+      bsm.dispose();
+    },
+  };
+}
+
+// ─── The Beer shadow map (T12, bsm.glsl.ts) ──────────────────────────────────────────────────────────────────────
+
+/** The cascades' half-extents (km), as BSM_EXTENT in bsm.glsl.ts. */
+export const BSM_EXTENT_KM = [6, 20, 60] as const;
+/** A cascade is redrawn once the wind has moved the field by this many of its texels, or the light by BSM_LIGHT_DEG. */
+export const BSM_DRIFT_TEXELS = 0.5;
+export const BSM_LIGHT_DEG = 0.1;
+/** As BSM_MIN_LY and BSM_MOON_RATIO in bsm.glsl.ts. */
+const BSM_MIN_LY = 0.05;
+const BSM_MOON_RATIO = 0.05625;
+const GEOMETRY_MAP_KM = GEOMETRY.WEATHER_MAP_KM;
+
+const BSM_MAIN = /* glsl */ `
+void main() {
+  vec2 uv = (gl_FragCoord.xy - vec2(float(uBsmCascade) * uBsmSize, 0.0)) / uBsmSize;
+  outColor = bsmColumn(uv, uBsmCascade);
+}
+`;
+
+/** The key light (bsmKeyLight): the sun by day, the moon when it outweighs the sun. */
+export function bsmKeyLight(u: Pick<CloudUniforms, "uSunVisible" | "uMoonVisible" | "uMoonFraction" | "uSunDir" | "uMoonDir">): Vec3 {
+  const moonW = u.uMoonVisible * u.uMoonFraction * (1 - u.uSunVisible);
+  return u.uSunVisible >= moonW * BSM_MOON_RATIO ? u.uSunDir : u.uMoonDir;
+}
+
+/** a − b on the weather map's wrapped offset, in (−0.5, 0.5]. */
+const wrapDelta = (a: number, b: number) => {
+  const d = (((a - b) % 1) + 1) % 1;
+  return d > 0.5 ? d - 1 : d;
+};
+
+/**
+ * Whether a cascade drawn with light `drawn` at weather offset `at` is stale now: the light has turned by more than
+ * BSM_LIGHT_DEG, or the field has moved by more than BSM_DRIFT_TEXELS of its texels (km per texel `texelKm`).
+ */
+export function bsmStale(drawn: { light: Vec3; at: [number, number] } | null, light: Vec3, offset: [number, number], texelKm: number, mapKm: number): boolean {
+  if (!drawn) return true;
+  const dot = drawn.light[0] * light[0] + drawn.light[1] * light[1] + drawn.light[2] * light[2];
+  if ((Math.acos(Math.min(1, Math.max(-1, dot))) * 180) / Math.PI > BSM_LIGHT_DEG) return true;
+  const dx = wrapDelta(offset[0], drawn.at[0]) * mapKm;
+  const dz = wrapDelta(offset[1], drawn.at[1]) * mapKm;
+  return Math.hypot(dx, dz) > BSM_DRIFT_TEXELS * texelKm;
+}
+
+function createBsm(gl: WebGL2RenderingContext, tier: QualityTier) {
+  const n = TIERS[tier].bsmSize;
+  const tex = gl.createTexture()!;
+  gl.bindTexture(gl.TEXTURE_2D, tex);
+  gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RGBA16F, 3 * n, n);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+  const fbo = gl.createFramebuffer()!;
+  gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
+  gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0);
+  if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) throw new Error("[vol] BSM target incomplete");
+  gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+  const dummy = gl.createTexture()!;
+  gl.bindTexture(gl.TEXTURE_2D, dummy);
+  gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RGBA16F, 1, 1);
+  const drawn: ({ light: Vec3; at: [number, number] } | null)[] = [null, null, null];
+  const draws = [0, 0, 0];
+  let started = -1;
+  let lastNow = 0;
+
+  const set = (p: WebGLProgram, light: Vec3[], shift: number[], valid: boolean, cascade: number) => {
+    gl.uniform3fv(gl.getUniformLocation(p, "uBsmLight"), light.flat());
+    gl.uniform2fv(gl.getUniformLocation(p, "uBsmShift"), shift);
+    gl.uniform1f(gl.getUniformLocation(p, "uBsmSize"), n);
+    gl.uniform1i(gl.getUniformLocation(p, "uBsmValid"), valid ? 1 : 0);
+    gl.uniform1i(gl.getUniformLocation(p, "uBsmCascade"), cascade);
+    gl.uniform1i(gl.getUniformLocation(p, "uBsmMap"), BSM_UNIT);
+  };
+  const lights = (fallback: Vec3) => drawn.map((d) => d?.light ?? fallback);
+
+  const draw = (ctx: PassContext, c: number, light: Vec3) => {
+    const p = ctx.program("bsm", BSM_MAIN);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
+    gl.viewport(c * n, 0, n, n);
+    ctx.apply(p, { uResolution: [3 * n, n] });
+    gl.activeTexture(gl.TEXTURE0 + BSM_UNIT);
+    gl.bindTexture(gl.TEXTURE_2D, dummy);
+    const l = lights(light);
+    l[c] = light;
+    set(p, l, [0, 0, 0, 0, 0, 0], false, c);
+    ctx.fullscreen();
+    drawn[c] = { light: [...light] as Vec3, at: [ctx.weather.offset[0], ctx.weather.offset[1]] };
+    draws[c]!++;
+  };
+
+  return {
+    /** Draws stale cascades: every one (`all`, after a reset) or at most one, the stalest first (near first). */
+    update(ctx: PassContext, all: boolean) {
+      if (started < 0) started = ctx.frame.nowMs;
+      lastNow = ctx.frame.nowMs;
+      const u = ctx.uniforms;
+      if (!u) return;
+      const light = bsmKeyLight(u);
+      if (light[1] < BSM_MIN_LY) return;
+      for (let c = 0; c < 3; c++) {
+        if (!bsmStale(drawn[c]!, light, ctx.weather.offset, (2 * BSM_EXTENT_KM[c]!) / n, GEOMETRY_MAP_KM)) continue;
+        draw(ctx, c, light);
+        if (!all) break;
+      }
+      if (typeof window !== "undefined" && window.__vol) window.__vol.bsm = { draws: [...draws], seconds: (lastNow - started) / 1000 };
+    },
+    /** Binds the atlas and sets the lookup's uniforms on a program that reads it (the march). */
+    bind(p: WebGLProgram, ctx: PassContext) {
+      const u = ctx.uniforms;
+      const light = u ? bsmKeyLight(u) : ([0, 1, 0] as Vec3);
+      const valid = drawn.every((d) => d !== null) && light[1] >= BSM_MIN_LY;
+      const shift = drawn.flatMap((d) => (d ? [wrapDelta(ctx.weather.offset[0], d.at[0]) * GEOMETRY_MAP_KM, wrapDelta(ctx.weather.offset[1], d.at[1]) * GEOMETRY_MAP_KM] : [0, 0]));
+      gl.activeTexture(gl.TEXTURE0 + BSM_UNIT);
+      gl.bindTexture(gl.TEXTURE_2D, tex);
+      set(p, lights(light), shift, valid, 0);
+    },
+    dispose() {
+      gl.deleteTexture(tex);
+      gl.deleteTexture(dummy);
+      gl.deleteFramebuffer(fbo);
+    },
+  };
+}
+
+// ─── The ground truth (T12, gt=1) ────────────────────────────────────────────────────────────────────────────────
+
+/**
+ * GT tiles (px): small enough that one draw through the worst cloud stays far under the watchdog (a 64² tile through
+ * thin fringe lost the context). Tiles per frame adapt to the frame interval: up while frames take < GT_FAST_MS,
+ * halved when one takes > GT_SLOW_MS (each tile is flushed as its own submission).
+ */
+const GT_TILE = 16;
+const GT_FAST_MS = 30;
+const GT_SLOW_MS = 70;
+const GT_MAX_PER_FRAME = 48;
+
+/** The tile order: a stride coprime to the count, so each frame's tiles are spread over the screen (even cost). */
+export function gtStride(count: number): number {
+  const gcd = (a: number, b: number): number => (b ? gcd(b, a % b) : a);
+  for (const p of [7919, 7907, 7901, 6007, 4999]) if (gcd(p, count) === 1) return p;
+  return 1;
+}
+
+const GT_MAIN = `${GT_MARKER}
+uniform vec2 uGtJitter;
+void main() {
+  outColor = marchClouds(uCamPos, viewRay((gl_FragCoord.xy - 0.5 + uGtJitter) / uResolution));
+}
+`;
+const GT_COMPOSITE_MAIN = /* glsl */ `
+uniform sampler2D uGtImage;
+void main() {
+  vec4 c = texelFetch(uGtImage, ivec2(gl_FragCoord.xy), 0);
+  outColor = vec4(displayColor(c.rgb + c.a * background(viewRay(vUv))), 1.0);
+}
+`;
+
+/** The R2 sequence (Roberts 2018): a sub-pixel offset per sweep, so the mean is box-filtered over each pixel. */
+export const gtJitter = (k: number): [number, number] => [(0.5 + k * 0.7548776662) % 1, (0.5 + k * 0.5698402909) % 1];
+
+/**
+ * gt=1: every pixel at scale 1 with VOL_GT's brute-force sampling, drawn in scissored tiles over several frames (one
+ * long draw trips the GPU watchdog and loses the context on macOS). Each finished sweep is one sample of the
+ * reference mean (fresh() is true on that frame only); the renderer's accum folds it in.
+ */
+function createGtPipeline(gl: WebGL2RenderingContext): VolPipeline {
+  let img: { tex: WebGLTexture; fbo: WebGLFramebuffer; w: number; h: number } | null = null;
+  const dummy = gl.createTexture()!;
+  gl.bindTexture(gl.TEXTURE_2D, dummy);
+  gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RGBA16F, 1, 1);
+  const tile = GT_TILE;
+  let perFrame = 4;
+  let lastNow = -1;
+  let next = 0;
+  let sweep = 0;
+  let fresh = false;
+  let sweepStart = 0;
+  let frames = 0;
+  let stats = { sweeps: 0, sweepMs: 0, frames: 0, tilesPerFrame: perFrame, tile };
+
+  const free = () => {
+    if (!img) return;
+    gl.deleteTexture(img.tex);
+    gl.deleteFramebuffer(img.fbo);
+    img = null;
+  };
+  const resize = (w: number, h: number) => {
+    if (img && img.w === w && img.h === h) return;
+    free();
+    const tex = gl.createTexture()!;
+    gl.bindTexture(gl.TEXTURE_2D, tex);
+    gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RGBA32F, w, h);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+    const fbo = gl.createFramebuffer()!;
+    gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    img = { tex, fbo, w, h };
+    next = 0;
+  };
+
+  return {
+    resize,
+    invalidate() {
+      next = 0;
+    },
+    fresh: () => fresh,
+    render(ctx) {
+      resize(ctx.width, ctx.height);
+      fresh = false;
+      const x = img!;
+      const cols = Math.ceil(x.w / tile);
+      const count = cols * Math.ceil(x.h / tile);
+      if (next === 0) {
+        sweepStart = ctx.frame.nowMs;
+        frames = 0;
+      }
+      frames++;
+      if (lastNow >= 0) {
+        const interval = ctx.frame.nowMs - lastNow;
+        if (interval > GT_SLOW_MS) perFrame = Math.max(1, perFrame >> 1);
+        else if (interval < GT_FAST_MS) perFrame = Math.min(GT_MAX_PER_FRAME, perFrame + 1);
+      }
+      lastNow = ctx.frame.nowMs;
+      const p = ctx.program("gt", GT_MAIN);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, x.fbo);
+      gl.viewport(0, 0, x.w, x.h);
+      ctx.apply(p, { uResolution: [x.w, x.h], uFrame: sweep });
+      gl.uniform2fv(gl.getUniformLocation(p, "uGtJitter"), gtJitter(sweep));
+      gl.activeTexture(gl.TEXTURE0 + BSM_UNIT);
+      gl.bindTexture(gl.TEXTURE_2D, dummy);
+      gl.uniform1i(gl.getUniformLocation(p, "uBsmMap"), BSM_UNIT);
+      gl.enable(gl.SCISSOR_TEST);
+      const stride = gtStride(count);
+      for (let k = 0; k < perFrame && next < count; k++, next++) {
+        const i = (next * stride) % count;
+        gl.scissor((i % cols) * tile, Math.floor(i / cols) * tile, tile, tile);
+        ctx.fullscreen();
+        // Each tile its own command buffer, so no single submission runs into the GPU watchdog.
+        gl.flush();
+      }
+      gl.disable(gl.SCISSOR_TEST);
+      if (next < count) return;
+      // A sweep is complete: present it (one sample of the mean).
+      const c = ctx.program("gt-composite", GT_COMPOSITE_MAIN);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+      gl.viewport(0, 0, ctx.width, ctx.height);
+      ctx.apply(c);
+      gl.activeTexture(gl.TEXTURE0 + GT_UNIT);
+      gl.bindTexture(gl.TEXTURE_2D, x.tex);
+      gl.uniform1i(gl.getUniformLocation(c, "uGtImage"), GT_UNIT);
+      ctx.fullscreen();
+      fresh = true;
+      sweep++;
+      next = 0;
+      const ms = ctx.frame.nowMs - sweepStart;
+      stats = { sweeps: sweep, sweepMs: ms, frames, tilesPerFrame: perFrame, tile };
+      if (typeof window !== "undefined" && window.__vol) window.__vol.gt = stats;
+    },
+    dispose() {
+      free();
+      gl.deleteTexture(dummy);
     },
   };
 }

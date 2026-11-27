@@ -1,6 +1,6 @@
 /** The volumetric lab's GLSL modules assemble into one valid-looking program (docs/volumetric/BRIEF.md, owner T0). */
 import { describe, expect, it } from "vitest";
-import { assembleFragment, GLSL_SOURCES, header } from "@/components/sky/volumetric/assemble";
+import { assembleFragment, GLSL_SOURCES, GT_MARKER, header } from "@/components/sky/volumetric/assemble";
 import { CLOUD_UNIFORMS, GLSL_CONTRACT, GLSL_GLOBALS, GLSL_MODULES, QUALITY_TIERS } from "@/components/sky/volumetric/types";
 
 const strip = (s: string) => s.replace(/\/\*[\s\S]*?\*\//g, "").replace(/\/\/.*$/gm, "");
@@ -71,9 +71,12 @@ describe("GLSL module contract", () => {
     expect(src.startsWith("#version 300 es\n")).toBe(true);
     expect(src.match(/#version/g)?.length).toBe(1);
     expect(strip(src).match(/\bvoid\s+main\s*\(/g)?.length).toBe(1);
-    const defined = new Set([...src.matchAll(/#define\s+(VOL_\w+)/g)].map((x) => x[1]));
+    // VOL_GT (T12) is the one optional define: only a ground-truth pass (GT_MARKER) sets it, and it is only #ifdef'd.
+    const defined = new Set([...src.matchAll(/#define\s+(VOL_\w+)/g)].map((x) => x[1]).concat("VOL_GT"));
     for (const used of strip(src).matchAll(/\b(VOL_\w+)\b/g)) expect(defined.has(used[1]!), used[1]).toBe(true);
     expect(src).toContain(`#define VOL_TIER_${tier.toUpperCase()} 1`);
+    expect(src).not.toContain("#define VOL_GT");
+    expect(assembleFragment(`${GT_MARKER}\n${MAIN}`, tier)).toContain("#define VOL_GT 1");
   });
 
   it("calls only functions that are defined earlier or are GLSL built-ins", () => {
@@ -83,7 +86,7 @@ describe("GLSL module contract", () => {
       ("abs acos all any asin atan ceil clamp cos cross degrees distance dot exp exp2 faceforward floor fract inversesqrt " +
         "length log log2 max min mix mod normalize pow radians reflect refract round sign sin smoothstep sqrt step tan " +
         "texture textureLod texelFetch textureSize float int uint bool vec2 vec3 vec4 ivec2 ivec3 ivec4 mat2 mat3 mat4 " +
-        "if for while return main fwidth dFdx dFdy trunc tanh sinh cosh isnan isinf transpose inverse").split(" "),
+        "if for while return main fwidth dFdx dFdy trunc tanh sinh cosh isnan isinf transpose inverse lessThan greaterThan").split(" "),
     );
     const unknown = [...src.matchAll(/\b([a-zA-Z_]\w*)\s*\(/g)].map((x) => x[1]!).filter((n) => !BUILTINS.has(n) && !defined.has(n));
     expect([...new Set(unknown)]).toEqual([]);

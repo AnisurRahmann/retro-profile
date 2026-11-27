@@ -119,8 +119,8 @@ type ReviewHooks = {
   state(s: LabState): LabState;
   /** Before the pipeline renders: false = skip it (the mean is complete and only needs presenting). */
   before(p: VolPipeline, s: LabState): boolean;
-  /** After the pipeline drew the canvas: fold it into the running mean and present the mean. */
-  after(ctx: PassContext, s: LabState): void;
+  /** After the pipeline drew the canvas: fold it into the running mean (if `fresh`, T12) and present the mean. */
+  after(ctx: PassContext, s: LabState, fresh: boolean): void;
   /** VolDebug.accumReady: the N frames are in (always true for accum 0). */
   ready(s: LabState): boolean;
   /** A new scene, tier or size: restart the mean. */
@@ -187,10 +187,11 @@ void main() {
     state: (s) => (s.accum > 0 && !s.freeze ? { ...s, freeze: true } : s),
     before(p, s) {
       if (s.accum > 0 && n >= s.accum) return false;
-      if (s.reproject === 0) p.invalidate();
+      // T12: the ground truth has no history, and invalidating restarts its tiled sweep.
+      if (s.reproject === 0 && s.gt !== 1) p.invalidate();
       return true;
     },
-    after(ctx, s) {
+    after(ctx, s, fresh) {
       const accum = s.accum;
       if (accum <= 0) return;
       if (size[0] !== ctx.width || size[1] !== ctx.height) {
@@ -209,7 +210,7 @@ void main() {
           return { tex, fbo };
         });
       }
-      if (n < accum) {
+      if (n < accum && fresh) {
         // The canvas holds this frame's composite: copy it, fold it into the mean.
         gl.bindFramebuffer(gl.FRAMEBUFFER, null);
         gl.bindTexture(gl.TEXTURE_2D, src);
@@ -422,9 +423,10 @@ export async function startRenderer(canvas: HTMLCanvasElement, initial: LabState
         const ctx: DebugContext = { gl, width, height, frame: info, noise, weather: weather!, program, apply, fullscreen };
         view.draw(ctx);
       } else {
-        const ctx: PassContext = { gl, tier, width, height, frame: info, weather: weather!, program, apply, fullscreen };
-        if (review.before(pipeline, state)) pipeline.render(ctx);
-        review.after(ctx, state);
+        const ctx: PassContext = { gl, tier, width, height, frame: info, weather: weather!, program, apply, fullscreen, uniforms };
+        const rendered = review.before(pipeline, state);
+        if (rendered) pipeline.render(ctx);
+        review.after(ctx, state, rendered && (pipeline.fresh?.() ?? true));
       }
     } catch (e) {
       debug.error = e instanceof Error ? e.message : String(e);
