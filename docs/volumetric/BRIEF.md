@@ -393,3 +393,39 @@ and controls in the panel's "review" section, wired since M2 (§3 holds the full
   (verified byte-exact against Chromium on a lab screenshot) and `lab-metrics.mts` holds the metrics.
   `tests/unit/vol-lab-metrics.test.ts` checks each one on a 2×2 checkerboard, a step edge blurred with a known
   sigma, and stripes.
+
+**T13: photo references, ground truth and masked shots.**
+
+- `pnpm lab:shots [A B C A-away A-ref C-ref A-gt A-away-gt B-gt C-gt …]` — the default is all ten. New since T9:
+  - **A-gt, A-away-gt, B-gt, C-gt**: the refs plus `gt=1` (T12's parameter, a ground-truth march). A renderer without the
+    parameter ignores it, so until T12 lands they are the refs again. Captured like the refs (1440×900 DPR 2, high tier),
+    waiting for `window.__vol.accumReady` with a **15-minute** timeout: ground-truth frames take seconds, and the mean wants 64.
+  - `pair-<state>-gt.png`: each crop of `<state>-high` beside the same crop of `<state>-gt`, the two bands under them.
+    `pair-A.png` (A-high beside A-ref) is unchanged.
+  - `<name>-masked.png` for every shot, desktop and mobile, and `masked.png`, a sheet of them: the home page's landscape in
+    `--ink` over the foot of the sky. It is `SkyFallbackBand` (the first-paint fallback, built from the same world and path
+    data as the canvas), rendered into the lab page and laid out by the site's own CSS, so its height is `--band-h` there
+    (18vh from 808 px wide, else 14svh, 110–200 px), with its foot on the lab's horizon row. It is an approximation: the
+    home page pins the band to the viewport's foot, and phones draw another scene (`refs/README.md`).
+- `pnpm lab:refs` — the photo references (`refs/README.md` says what to shoot, `refs.json` lists them): the same metrics on
+  photos of real skies. Each photo is decoded by Chromium (no image dependency), its field of view read from the JPEG's EXIF
+  (`FocalLengthIn35mmFilm`, parsed by hand: `hFOV = 2·atan(18 / f)` across the long side; else `hFovDeg`), and it is brought to
+  the lab's scale, 33.7 px per degree (the 1440×900 DPR 2 frame), with a box filter, so a number in px means the same on both.
+  Writes `.shots/volumetric-lab/refs/metrics.json` and prints the median and range per state.
+  `pnpm lab:refs --grid <photo>` writes a labelled pixel grid over a photo, to read `sunPx` and `horizonRow` off.
+- **The ratio metrics** (T13): one set per shot in `metrics.json`'s `frames[]` (every shot, the whole frame), and in the refs'
+  `metrics.json` under the same names. They compare runs and photos. They are not gates.
+  - `edgeWidth` (refs) is `frameEdgeWidth` (lab): T9's `edgeWidth` in **device px** over the whole sky above the horizon.
+    `bodyStd` is `frameBodyStd`: likewise. T9's per-crop `edgeWidth` and `bodyStd` in `summary[]` are unchanged.
+  - `sunRatio`: the median linear luminance 4–6° from the sun over that 30–40° from it, the rings cut at the horizon and
+    drawn with the frame's px per degree (`pxPerDeg`). The far ring the brief names, 85–95°, is used only where the frame
+    holds it (a panorama): neither the lab's 85° frame nor a 1× camera reaches 95°. `sunFarDeg` records which was used,
+    `sunNearPx` and `sunFarPx` how many px counted.
+  - `baseTop` (daytime states): cloud px are those that are not sky (HSV saturation < 0.3, or hue outside 190–250°), above
+    the horizon and outside 1.5° of the sun. For each connected region of ≥ 2000 px, the mean luminance of its lowest fifth
+    of rows over its highest fifth; the median over the regions (`baseTopRegions`). Under 1: darker bases.
+  - `lumSpread` (daytime states): (p95 − p5) / p99 of the cloud px's linear luminance (`cloudPixels`).
+  - `horizonCalm`: the streak metric on the 4° above the horizon. (`bandStreak` is T9's, on the 300-device-px band.)
+  - Luminance is linear, the sRGB bytes decoded: that is what makes the four ratios independent of exposure. The sky rule
+    holds by day only. B's dusk sky is neither blue nor grey, so `baseTop` and `lumSpread` are null for B.
+  - A photo with no field of view (no EXIF focal length and no `hFovDeg`) gives no `sunRatio` and no `horizonCalm`.

@@ -11,17 +11,50 @@
  * - crops/: a 100% crop of every 1440×900 shot (six 600×600 in a 3×2 grid, and the 300 device px above the horizon);
  * - crops.png (one row per shot), pair-A.png (A-high's crops beside A-ref's) and metrics.json (one entry per crop).
  *
+ * T13 adds:
+ * - the ground-truth renders A-gt, A-away-gt, B-gt and C-gt: the refs plus gt=1 (T12's parameter; a renderer without
+ *   it ignores the param, so until then these are the refs again), waiting up to 15 minutes for the mean;
+ * - pair-<state>-gt.png: each crop of <state>-high beside the same crop of <state>-gt;
+ * - <name>-masked.png for every shot: the home page's landscape (SkyFallbackBand, filled with --ink) over the foot of
+ *   the sky, its foot on the lab's horizon, and masked.png, a sheet of them;
+ * - the ratio metrics (BRIEF "Tools"), one set per shot beside the crop metrics: sunRatio, baseTop, lumSpread and
+ *   horizonCalm, the same four lab:refs computes on photos.
+ *
  * Needs a dev or test build running: LAB_URL is required, and there is no default port.
- * Usage: LAB_URL=http://localhost:<port> pnpm lab:shots [A B C A-away A-ref C-ref …]   (default: all six)
+ * Usage: LAB_URL=http://localhost:<port> pnpm lab:shots [A B C A-away A-ref C-ref A-gt A-away-gt B-gt C-gt …]
+ *        (default: all ten)
  */
 import fs from "node:fs";
 import { pathToFileURL } from "node:url";
 import { chromium, type Page } from "@playwright/test";
-import { LAB_PRESETS, QUALITY_TIERS, TIERS, type QualityTier, type VolDebug } from "../../src/components/sky/volumetric/types";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import {
+  GEOMETRY,
+  LAB_PRESETS,
+  QUALITY_TIERS,
+  TIERS,
+  type LabState,
+  type QualityTier,
+  type VolDebug,
+} from "../../src/components/sky/volumetric/types";
+import { SkyFallbackBand } from "../../src/components/sky/SkyFallback";
 import { presetState } from "../../src/lib/sky/volumetric/lab-state";
 import { sceneFor } from "../../src/lib/sky/volumetric/scene";
-import { crop, decodePng, encodePng } from "./lab-image.mjs";
-import { BAND_SIZE, CROP_SIZE, cropRects, measureCrop, type CropMetrics } from "./lab-metrics.mjs";
+import { compositeOver, crop, decodePng, encodePng, type Raster } from "./lab-image.mjs";
+import {
+  BAND_SIZE,
+  CROP_SIZE,
+  bodyStd,
+  cropRects,
+  edgeWidth,
+  labPxPerDeg,
+  measureCrop,
+  measureRatios,
+  roundedRatios,
+  sunPxOf,
+  type CropMetrics,
+} from "./lab-metrics.mjs";
 import { labUrl } from "./lab-url.mjs";
 
 const BASE = labUrl();
@@ -33,33 +66,53 @@ const BASE = labUrl();
  */
 type VolHook = VolDebug & { accumReady?: boolean };
 
-type State = { id: string; url: (tier: QualityTier) => string; ref?: boolean };
+type Preset = keyof typeof LAB_PRESETS;
+type State = {
+  id: string;
+  /** The preset the state renders (its sun, and whether the sky rule holds by day). */
+  preset: Preset;
+  url: (tier: QualityTier) => string;
+  /** scale=1&reproject=0&accum=64: the probe waits for the mean. */
+  ref?: boolean;
+  /** A ref with gt=1 (T12). */
+  gt?: boolean;
+};
 const SIZES = [
   { name: "1440x900", w: 1440, h: 900, dpr: 2 },
   { name: "375x812", w: 375, h: 812, dpr: 3 },
 ] as const;
+type Size = (typeof SIZES)[number];
 /** The reference renders: 1440×900 DPR 2, high tier, a mean of this many frames. */
 const REF_SIZE = SIZES[0];
 const REF_TIER: QualityTier = "high";
 const REF_ACCUM = 64;
+/** A ground-truth frame takes seconds once T12 lands, and the mean wants 64 of them. */
+const GT_TIMEOUT_MS = 15 * 60_000;
+const REF_TIMEOUT_MS = 180_000;
+/** The presets whose sky is blue by day, which the cloud segmentation (lab-metrics.mts) needs. */
+const DAYTIME = new Set<Preset>(["A", "C"]);
 
-const stateQuery = (id: keyof typeof LAB_PRESETS, tier?: string) => {
+const stateQuery = (id: Preset, tier?: string) => {
   const q = new URLSearchParams(Object.entries(LAB_PRESETS[id]).map(([k, v]) => [k, String(v)]));
   if (tier) q.set("tier", tier);
   return q.toString();
 };
-const refQuery = (id: keyof typeof LAB_PRESETS, tier: string) =>
-  `${stateQuery(id, tier)}&scale=1&reproject=0&accum=${REF_ACCUM}`;
+const refQuery = (id: Preset, tier: string) => `${stateQuery(id, tier)}&scale=1&reproject=0&accum=${REF_ACCUM}`;
+const gtQuery = (id: Preset) => `${refQuery(id, REF_TIER)}&gt=1`;
 /** A-away: A's camera turned 180° from the sun: the sun's bearing for A (sceneFor) plus 180°. */
 const AWAY_AZ = ((sceneFor(presetState("A")).sun.azDeg + 180) % 360).toFixed(2);
 
 const STATES: readonly State[] = [
-  { id: "A", url: (tier) => stateQuery("A", tier) },
-  { id: "B", url: (tier) => stateQuery("B", tier) },
-  { id: "C", url: (tier) => stateQuery("C", tier) },
-  { id: "A-away", url: (tier) => `${stateQuery("A", tier)}&view=${AWAY_AZ}` },
-  { id: "A-ref", url: () => refQuery("A", REF_TIER), ref: true },
-  { id: "C-ref", url: () => refQuery("C", REF_TIER), ref: true },
+  { id: "A", preset: "A", url: (tier) => stateQuery("A", tier) },
+  { id: "B", preset: "B", url: (tier) => stateQuery("B", tier) },
+  { id: "C", preset: "C", url: (tier) => stateQuery("C", tier) },
+  { id: "A-away", preset: "A", url: (tier) => `${stateQuery("A", tier)}&view=${AWAY_AZ}` },
+  { id: "A-ref", preset: "A", url: () => refQuery("A", REF_TIER), ref: true },
+  { id: "C-ref", preset: "C", url: () => refQuery("C", REF_TIER), ref: true },
+  { id: "A-gt", preset: "A", url: () => gtQuery("A"), ref: true, gt: true },
+  { id: "A-away-gt", preset: "A", url: () => `${gtQuery("A")}&view=${AWAY_AZ}`, ref: true, gt: true },
+  { id: "B-gt", preset: "B", url: () => gtQuery("B"), ref: true, gt: true },
+  { id: "C-gt", preset: "C", url: () => gtQuery("C"), ref: true, gt: true },
 ];
 
 const wanted = process.argv.slice(2);
@@ -92,7 +145,7 @@ const waitReady = async (page: Page) => {
  * so nothing is being averaged: there is nothing to wait for, and the shot is not a reference render. Returns whether
  * the mean was confirmed.
  */
-const waitAccum = async (page: Page, id: string) => {
+const waitAccum = async (page: Page, id: string, timeout: number) => {
   const exposed = await page.evaluate(() => typeof (window as { __vol?: VolHook }).__vol?.accumReady === "boolean");
   if (!exposed) {
     console.warn(`[vol] ${id}: window.__vol.accumReady is not exposed (the renderer predates T10): accum=${REF_ACCUM} has no effect, so this is not a reference render`);
@@ -101,7 +154,7 @@ const waitAccum = async (page: Page, id: string) => {
   await page.waitForFunction(() => {
     const v = (window as { __vol?: VolHook }).__vol;
     return !!v && (v.error !== null || v.accumReady === true);
-  }, { timeout: 180_000, polling: 100 });
+  }, { timeout, polling: 100 });
   const v = await page.evaluate(() => (window as { __vol?: VolHook }).__vol);
   if (!v || v.error) throw new Error(`[vol] ${id}: ${v?.error ?? "renderer went away while accumulating"}`);
   return true;
@@ -109,8 +162,11 @@ const waitAccum = async (page: Page, id: string) => {
 
 type Shot = {
   file: string;
+  /** The same frame with the landscape mask painted on (T13). */
+  masked: string;
   name: string;
   id: string;
+  preset: Preset;
   label: string;
   group: string;
   w: number;
@@ -120,6 +176,7 @@ type Shot = {
   /** The cloud target's scale the shot was really rendered at. */
   scale: number;
   ref: boolean;
+  gt: boolean;
   /**
    * A reference render only: whether the hook confirmed the review params are in effect (the mean was complete).
    * T10 wires scale, reproject and accum together, so a renderer that doesn't report the mean ignores all three.
@@ -127,18 +184,104 @@ type Shot = {
    */
   accumConfirmed: boolean | null;
 };
-type Size = (typeof SIZES)[number];
 const shots: Shot[] = [];
 const cropEntries: Record<string, unknown>[] = [];
 const cropFiles = new Map<string, Map<string, string>>();
 const round = (x: number, d = 4) => Number(x.toFixed(d));
 
-/** The 100% crops of a 1440×900 shot, saved and measured. */
-const cropShot = (s: Shot) => {
-  const frame = decodePng(fs.readFileSync(s.file));
-  if (frame.width !== s.w * s.dpr || frame.height !== s.h * s.dpr) {
-    throw new Error(`[lab] ${s.file}: ${frame.width}×${frame.height} px, expected ${s.w * s.dpr}×${s.h * s.dpr}`);
+// ─── The landscape mask (T13) ───────────────────────────────────────────────────────────────────────────────────────
+
+/**
+ * The band alone on a transparent page: the rest of the lab hidden, every layer filled with --ink (the token, from the
+ * site's stylesheet), the glow left out, and the band's foot lifted off the viewport's bottom. Named colours only:
+ * there is no hex in this project's code.
+ */
+const MASK_CSS =
+  "html,body{background:transparent!important}" +
+  "body>*:not([data-vol-mask]){visibility:hidden!important}" +
+  "[data-vol-mask]{position:fixed;inset:0;z-index:2147483647;pointer-events:none}" +
+  "[data-vol-mask] .sky-fallback-band{display:block!important;bottom:auto!important;opacity:1!important;visibility:visible!important}" +
+  '[data-vol-mask] :is(path,rect):not([fill="none"]){fill:var(--ink)!important;stroke:none!important;opacity:1!important}' +
+  '[data-vol-mask] :is([fill="none"],line){stroke:var(--ink)!important;opacity:1!important}' +
+  "[data-vol-mask] [data-glow]{display:none!important}";
+/** The home page's first-paint landscape (SkyFallback.tsx), built from the same world and path data its canvas uses. */
+const BAND_MARKUP = renderToStaticMarkup(createElement(SkyFallbackBand));
+const horizonCss = (size: Size) => GEOMETRY.HORIZON_AT * size.h;
+
+/**
+ * The band as an RGBA mask for one viewport, read once: laid out by the site's own CSS on the lab page (so its height
+ * is --band-h there: 18vh from 808px wide, else 14svh, clamped to 110–200px), its foot on the lab's horizon. It is
+ * captured on a shot's page after that shot and taken off again.
+ */
+const captureMask = async (page: Page, size: Size): Promise<Raster> => {
+  const height = await page.evaluate(
+    ({ markup, css, horizon }) => {
+      document.body.insertAdjacentHTML("beforeend", `<div data-vol-mask>${markup}</div>`);
+      const style = document.createElement("style");
+      style.id = "vol-mask-style";
+      style.textContent = css;
+      document.head.appendChild(style);
+      const band = document.querySelector("[data-vol-mask] .sky-fallback-band");
+      if (!band) throw new Error("the landscape band did not mount");
+      const h = band.getBoundingClientRect().height;
+      (band as HTMLElement).style.top = `${horizon - h}px`;
+      return h;
+    },
+    { markup: BAND_MARKUP, css: MASK_CSS, horizon: horizonCss(size) },
+  );
+  // The capture is clipped to whole CSS px (the band's foot and top fall between device px on a 3× viewport), then cut
+  // here to the device rows from the band's top to the horizon row.
+  const clipY = Math.floor(horizonCss(size) - height);
+  const clipH = Math.ceil(horizonCss(size)) - clipY;
+  try {
+    const png = await page.screenshot({ omitBackground: true, clip: { x: 0, y: clipY, width: size.w, height: clipH } });
+    const full = decodePng(png);
+    const foot = Math.round(horizonCss(size) * size.dpr);
+    const top = Math.round((horizonCss(size) - height) * size.dpr);
+    const mask = crop(full, 0, top - clipY * size.dpr, full.width, foot - top);
+    console.log(`${size.name}: landscape band ${height.toFixed(2)} CSS px (${mask.width}×${mask.height} device px), rows ${top}–${foot - 1}, its foot on the horizon`);
+    return mask;
+  } finally {
+    await page.evaluate(() => {
+      document.querySelector("[data-vol-mask]")?.remove();
+      document.getElementById("vol-mask-style")?.remove();
+    });
   }
+};
+const masks = new Map<string, Raster>();
+
+// ─── The ratio metrics (T13) ───────────────────────────────────────────────────────────────────────────────────────
+
+/**
+ * One set per shot, on the whole frame: the four ratios (lab-metrics.mts measureRatios), with edgeWidth (device px)
+ * and bodyStd over the sky above the horizon, which is what lab-refs computes on a photo. window.__vol exposes no sun
+ * position, so it is computed here from the state: sceneFor(state) gives the sun's bearing and elevation and the
+ * camera, and sunPxOf reads the shader's viewRay backwards (BRIEF "Tools").
+ */
+const frameMetrics = (frame: Raster, state: LabState, preset: Preset) => {
+  const horizonRow = Math.round(GEOMETRY.HORIZON_AT * frame.height);
+  const ppd = labPxPerDeg(frame.width, frame.height);
+  const sun = sunPxOf(sceneFor(state), frame.width, frame.height);
+  const sky = crop(frame, 0, 0, frame.width, horizonRow);
+  const e = edgeWidth(sky, 1);
+  const b = bodyStd(sky);
+  const r = measureRatios(frame, { pxPerDeg: ppd, horizonRow, sunPx: sun, daytime: DAYTIME.has(preset) });
+  return {
+    pxPerDeg: round(ppd, 3),
+    sunPx: sun ? sun.map((v) => Math.round(v)) : null,
+    frameEdgeWidth: e.edgeWidth === null ? null : round(e.edgeWidth, 3),
+    frameEdgeSamples: e.edgeSamples,
+    frameBodyStd: b.bodyStd === null ? null : round(b.bodyStd, 5),
+    frameBodyBoxes: b.bodyBoxes,
+    ...roundedRatios(r),
+  };
+};
+
+/** The frame metrics (T13), by shot name. */
+const ratioEntries = new Map<string, ReturnType<typeof frameMetrics>>();
+
+/** The 100% crops of a 1440×900 shot (T9), saved and measured. */
+const cropShot = (s: Shot, frame: Raster) => {
   const files = new Map<string, string>();
   for (const r of cropRects(frame.width, frame.height)) {
     const img = crop(frame, r.x, r.y, r.w, r.h);
@@ -169,14 +312,19 @@ const cropShot = (s: Shot) => {
   console.log(`${OUT}/crops/${s.name}-{${[...files.keys()].join(",")}}.png`);
 };
 
-const shoot = async (page: Page, s: Omit<Shot, "file" | "scale" | "accumConfirmed">, size: Size, askedTier: QualityTier) => {
+const shoot = async (
+  page: Page,
+  s: Omit<Shot, "file" | "masked" | "scale" | "accumConfirmed">,
+  size: Size,
+  askedTier: QualityTier,
+) => {
   const v = await waitReady(page);
   // A tier the renderer didn't honour would mislabel the shot.
   if (v.tier !== askedTier) console.warn(`[vol] ${s.name}: asked for ${askedTier}, the renderer runs ${v.tier}`);
   if (s.ref && (v.state.accum !== REF_ACCUM || v.state.scale !== 1 || v.state.reproject !== 0)) {
     throw new Error(`[lab] ${s.name}: the lab did not read scale=1&reproject=0&accum=${REF_ACCUM} (its state says scale=${v.state.scale} reproject=${v.state.reproject} accum=${v.state.accum})`);
   }
-  const accumConfirmed = s.ref ? await waitAccum(page, s.id) : null;
+  const accumConfirmed = s.ref ? await waitAccum(page, s.id, s.gt ? GT_TIMEOUT_MS : REF_TIMEOUT_MS) : null;
   await page.waitForTimeout(300);
   const file = `${OUT}/${s.name}.png`;
   await page.screenshot({ path: file });
@@ -184,9 +332,26 @@ const shoot = async (page: Page, s: Omit<Shot, "file" | "scale" | "accumConfirme
   const tierScale = TIERS[v.tier]?.scale;
   if (tierScale === undefined) throw new Error(`[lab] ${s.name}: the renderer reports an unknown tier "${v.tier}"`);
   const live = accumConfirmed !== false;
-  const shot: Shot = { ...s, file, scale: live ? (v.state.scale ?? tierScale) : tierScale, accumConfirmed };
+  const frame = decodePng(fs.readFileSync(file));
+  if (frame.width !== size.w * size.dpr || frame.height !== size.h * size.dpr) {
+    throw new Error(`[lab] ${file}: ${frame.width}×${frame.height} px, expected ${size.w * size.dpr}×${size.h * size.dpr}`);
+  }
+  // The landscape mask (T13): one per viewport, read from this page now the shot is taken.
+  if (!masks.has(size.name)) masks.set(size.name, await captureMask(page, size));
+  const mask = masks.get(size.name)!;
+  const masked = `${OUT}/${s.name}-masked.png`;
+  fs.writeFileSync(masked, encodePng(compositeOver(frame, mask, 0, Math.round(horizonCss(size) * size.dpr) - mask.height)));
+  console.log(masked);
+  const shot: Shot = {
+    ...s,
+    file,
+    masked,
+    scale: live ? (v.state.scale ?? tierScale) : tierScale,
+    accumConfirmed,
+  };
   shots.push(shot);
-  if (size.w === REF_SIZE.w && size.h === REF_SIZE.h) cropShot(shot);
+  ratioEntries.set(s.name, frameMetrics(frame, v.state, s.preset));
+  if (size.w === REF_SIZE.w && size.h === REF_SIZE.h) cropShot(shot, frame);
 };
 
 fs.mkdirSync(OUT, { recursive: true });
@@ -201,12 +366,32 @@ const newPage = (size: Size) =>
   });
 
 console.log(`Lab review shots · ${BASE} · states ${states.map((s) => s.id).join(" ")}`);
+if (states.some((s) => s.gt)) {
+  console.log("[lab] the -gt states are the refs plus gt=1: until T12 reads that parameter they render exactly as the -ref ones (a renderer that never read it can't be told apart here)");
+}
 for (const st of states) {
   const cells = st.ref ? [{ tier: REF_TIER, size: REF_SIZE as Size }] : QUALITY_TIERS.flatMap((tier) => SIZES.map((size) => ({ tier, size })));
   for (const { tier, size } of cells) {
     const page = await newPage(size);
     await page.goto(`${BASE}/lab/clouds?${st.url(tier)}`, { waitUntil: "load" });
-    await shoot(page, { name: `${st.id}-${tier}-${size.name}`, id: st.id, label: `${st.id} · ${tier}`, group: size.name, w: size.w, h: size.h, dpr: size.dpr, tier, ref: !!st.ref }, size, tier);
+    await shoot(
+      page,
+      {
+        name: `${st.id}-${tier}-${size.name}`,
+        id: st.id,
+        preset: st.preset,
+        label: `${st.id} · ${tier}`,
+        group: size.name,
+        w: size.w,
+        h: size.h,
+        dpr: size.dpr,
+        tier,
+        ref: !!st.ref,
+        gt: !!st.gt,
+      },
+      size,
+      tier,
+    );
     await page.close();
   }
 }
@@ -221,7 +406,7 @@ if (states.some((s) => s.id === "A")) {
     ["A-drift-10s", "A · +10 s", 10_000],
   ] as const) {
     await page.waitForTimeout(wait);
-    await shoot(page, { name, id: "A-drift", label, group: "A drift (10 s apart)", w: REF_SIZE.w, h: REF_SIZE.h, dpr: REF_SIZE.dpr, tier: v.tier, ref: false }, REF_SIZE, v.tier);
+    await shoot(page, { name, id: "A-drift", preset: "A", label, group: "A drift (10 s apart)", w: REF_SIZE.w, h: REF_SIZE.h, dpr: REF_SIZE.dpr, tier: v.tier, ref: false, gt: false }, REF_SIZE, v.tier);
   }
   await page.close();
 }
@@ -251,6 +436,15 @@ const summary = shots
     bandStreak: meanOf(s.name, "streak", true),
     ...(s.ref ? { accumConfirmed: s.accumConfirmed } : {}),
   }));
+// T13: every shot (desktop and mobile), the whole frame.
+const frames = shots.map((s) => ({
+  shot: s.name,
+  state: s.id,
+  tier: s.tier,
+  viewport: { width: s.w, height: s.h, dpr: s.dpr },
+  cloudScale: s.scale,
+  ...ratioEntries.get(s.name),
+}));
 const metricsFile = `${OUT}/metrics.json`;
 fs.writeFileSync(
   metricsFile,
@@ -268,19 +462,35 @@ fs.writeFileSync(
         "  edgeSamples: profiles counted.",
         "bodyStd: median standard deviation of luma over 41×41-px boxes whose mean saturation is < 0.2 (cloud bodies). bodyBoxes: boxes counted.",
         "streak (band only): Σ(dL/dy)² / Σ(dL/dx)² of the band's Sobel gradients. Above 1: horizontal streaks or banding. null when undefined.",
-        "summary[]: means over the six grid crops; band* are the horizon band's own values.",
+        "summary[]: the 1440×900 shots; means over the six grid crops, band* the horizon band's own values.",
+        "T13, frames[]: one entry per shot, the whole frame (lab-refs computes the same names on photos brought to the lab's px/deg):",
+        "frameEdgeWidth, frameBodyStd: T9's edgeWidth (in device px) and bodyStd over the sky above the horizon.",
+        "sunRatio: median linear luminance 4–6° from the sun over that 30–40° from it (85–95° where the frame holds it: sunFarDeg",
+        "  says which), rings cut at the horizon. sunPx: the sun's device px, from the state's sun and camera.",
+        "baseTop (daytime states): per connected cloud region of ≥ 2000 px, the mean luminance of its lowest fifth of rows",
+        "  over its highest fifth; the median over regions (baseTopRegions). Under 1: darker bases.",
+        "lumSpread (daytime states): (p95 − p5) / p99 of the cloud px's linear luminance. cloudPixels: how many counted.",
+        "horizonCalm: the streak metric on the 4° above the horizon.",
+        "  Cloud = not sky (HSV saturation < 0.3 or hue outside 190–250°), above the horizon, outside 1.5° of the sun.",
+        "  Luminance is linear (sRGB decoded), so the four ratios don't move with exposure. B is not a daytime state: its dusk",
+        "  sky is neither blue nor grey, so baseTop and lumSpread are null there.",
       ].join("\n"),
       crops: cropEntries,
       summary,
+      frames,
     },
     null,
     2,
   )}\n`,
 );
 const col = (x: number | null | undefined, w: number, d: number) => (x === null || x === undefined ? "n/a".padStart(w) : x.toFixed(d).padStart(w));
-console.log(`\n${"shot".padEnd(24)}${"scale".padStart(6)}${"lattice".padStart(9)}${"edge px".padStart(9)}${"bodyStd".padStart(9)}${"streak".padStart(8)}`);
-for (const s of summary) {
-  console.log(`${s.shot.padEnd(24)}${s.cloudScale.toFixed(2).padStart(6)}${col(s.lattice, 9, 5)}${col(s.edgeWidth, 9, 2)}${col(s.bodyStd, 9, 4)}${col(s.bandStreak, 8, 2)}`);
+console.log(`\n${"shot".padEnd(26)}${"scale".padStart(6)}${"lattice".padStart(9)}${"edge px".padStart(9)}${"bodyStd".padStart(9)}${"streak".padStart(8)}${"sunRatio".padStart(9)}${"baseTop".padStart(8)}${"lumSprd".padStart(8)}${"hzCalm".padStart(8)}`);
+const byName = new Map(summary.map((s) => [s.shot, s]));
+for (const f of frames) {
+  const s = byName.get(f.shot);
+  console.log(
+    `${f.shot.padEnd(26)}${f.cloudScale.toFixed(2).padStart(6)}${col(s?.lattice, 9, 5)}${col(s?.edgeWidth, 9, 2)}${col(s?.bodyStd, 9, 4)}${col(s?.bandStreak, 8, 2)}${col(f.sunRatio, 9, 3)}${col(f.baseTop, 8, 3)}${col(f.lumSpread, 8, 3)}${col(f.horizonCalm, 8, 2)}`,
+  );
 }
 console.log(metricsFile);
 
@@ -290,7 +500,7 @@ const image = (file: string, cls = "") => `<img class="${cls}" src="${file.slice
 /** A 1440×900 DPR 2 frame in device px, and the width of the six grid crops side by side. */
 const FRAME_W = REF_SIZE.w * REF_SIZE.dpr;
 const CROPS_W = 6 * CROP_SIZE;
-/** pair-A.png: the rule between the two crops of a pair, and between the two bands. */
+/** The rule between the two crops of a pair, and between the two bands. */
 const PAIR_RULE = 6;
 /** Named colours only: there is no hex in this project's code. */
 const SHEET_CSS =
@@ -301,7 +511,7 @@ const SHEET_CSS =
   `.crops{display:grid;grid-template-columns:repeat(6,${CROP_SIZE}px)}` +
   `.crops img,.pair img{width:${CROP_SIZE}px;height:${CROP_SIZE}px;image-rendering:pixelated}` +
   `.band img{width:${FRAME_W}px;height:${BAND_SIZE}px;image-rendering:pixelated}` +
-  // pair-A: a rule between the two members of a pair, a wide gutter between pairs.
+  // The pair sheets: a rule between the two members of a pair, a wide gutter between pairs.
   `.pairs{display:grid;grid-template-columns:repeat(3,${2 * CROP_SIZE + PAIR_RULE}px);gap:40px}` +
   `.pair{display:grid;grid-template-columns:${CROP_SIZE}px ${PAIR_RULE}px ${CROP_SIZE}px}.pair i,.rule{display:block;background:gray}` +
   `.pair i{width:${PAIR_RULE}px}.rule{height:${PAIR_RULE}px;margin:8px 0}`;
@@ -325,6 +535,12 @@ const shootHtml = async (html: string, out: string, width: number) => {
   console.log(out);
 };
 
+/** How a sheet's heading describes a reference or ground-truth shot. */
+const refLabel = (s: Shot) =>
+  s.accumConfirmed === false
+    ? "NOT a reference render (the renderer predates T10)"
+    : `${s.gt ? "gt=1 · " : ""}scale 1 · no reprojection · mean of ${REF_ACCUM} frames`;
+
 // crops.png: one row per 1440×900 shot: the six grid crops side by side, the horizon band under them.
 const cropped = shots.filter((s) => cropFiles.has(s.name));
 if (cropped.length) {
@@ -342,7 +558,7 @@ if (cropped.length) {
       rows
         .map(
           (s) =>
-            `<section class="row"><div class="lab">${s.name} · cloud scale ${s.scale.toFixed(2)}${s.accumConfirmed === false ? " · NOT a reference render (the renderer predates T10)" : s.ref ? ` · every pixel marched · mean of ${REF_ACCUM} frames` : ""}</div>` +
+            `<section class="row"><div class="lab">${s.name} · cloud scale ${s.scale.toFixed(2)}${s.ref ? ` · every pixel marched · ${refLabel(s)}` : ""}</div>` +
             `<div class="crops">${[...cropFiles.get(s.name)!.keys()].filter((k) => k !== "band").map((k) => image(cropFiles.get(s.name)!.get(k)!)).join("")}</div>` +
             `<div class="band">${image(cropFiles.get(s.name)!.get("band")!)}</div></section>`,
         )
@@ -351,42 +567,79 @@ if (cropped.length) {
   }
 }
 
-// pair-A.png: each crop of A-high beside the same crop of A-ref.
-const live = cropFiles.get(`A-${REF_TIER}-${REF_SIZE.name}`);
-const ref = cropFiles.get(`A-ref-${REF_TIER}-${REF_SIZE.name}`);
-if (live && ref) {
-  const keys = [...live.keys()];
-  const refShot = shots.find((s) => s.name === `A-ref-${REF_TIER}-${REF_SIZE.name}`)!;
+/**
+ * pair-<name>.png: each crop of `live` (left) beside the same crop of `other` (right), the two bands under them.
+ * Skipped, with a line on the console, when the run lacks either shot at 1440×900.
+ */
+const pairSheet = async (name: string, liveName: string, otherName: string, what: string) => {
+  const live = cropFiles.get(liveName);
+  const other = cropFiles.get(otherName);
+  if (!live || !other) {
+    console.log(`pair-${name}.png skipped: the run has no ${liveName} and ${otherName} at 1440×900`);
+    return;
+  }
+  const liveShot = shots.find((s) => s.name === liveName)!;
+  const otherShot = shots.find((s) => s.name === otherName)!;
   const html =
     `<!doctype html><meta charset="utf-8"><style>${SHEET_CSS}${BIG}</style>` +
-    `<h2>pair A · 1440×900 DPR 2 · each crop of A · high · cloud scale ${TIERS[REF_TIER].scale.toFixed(2)} (left) beside the same crop of A-ref (right) · ${refShot.accumConfirmed ? `A-ref: scale 1 · no reprojection · mean of ${REF_ACCUM} frames` : `A-ref is NOT a reference render: the renderer predates T10, so scale 1 and accum ${REF_ACCUM} had no effect and both sides are ordinary renders of A`}</h2>` +
-    `<div class="pairs">${keys.filter((k) => k !== "band").map((k) => `<div class="pair">${image(live.get(k)!)}<i></i>${image(ref.get(k)!)}</div>`).join("")}</div>` +
-    `<div class="band">${image(live.get("band")!)}</div><i class="rule"></i><div class="band">${image(ref.get("band")!)}</div>`;
-  await shootHtml(html, `${OUT}/pair-A.png`, 3 * (2 * CROP_SIZE + PAIR_RULE) + 2 * 40 + 24);
-} else console.log("pair-A.png skipped: the run has no A-high and A-ref at 1440×900");
+    `<h2>pair ${what} · 1440×900 DPR 2 · each crop of ${liveName} (left) beside the same crop of ${otherName} (right) · ${liveName}: cloud scale ${liveShot.scale.toFixed(2)} · ${otherName}: ${refLabel(otherShot)}</h2>` +
+    `<div class="pairs">${[...live.keys()].filter((k) => k !== "band").map((k) => `<div class="pair">${image(live.get(k)!)}<i></i>${image(other.get(k)!)}</div>`).join("")}</div>` +
+    `<div class="band">${image(live.get("band")!)}</div><i class="rule"></i><div class="band">${image(other.get("band")!)}</div>`;
+  await shootHtml(html, `${OUT}/pair-${name}.png`, 3 * (2 * CROP_SIZE + PAIR_RULE) + 2 * 40 + 24);
+};
+await pairSheet("A", `A-${REF_TIER}-${REF_SIZE.name}`, `A-ref-${REF_TIER}-${REF_SIZE.name}`, "A");
+// T13: every ground-truth state beside its live render at the high tier.
+for (const st of states.filter((s) => s.gt)) {
+  await pairSheet(`${st.id}`, `${st.id.replace(/-gt$/, "")}-${REF_TIER}-${REF_SIZE.name}`, `${st.id}-${REF_TIER}-${REF_SIZE.name}`, `${st.id} (gt=1)`);
+}
 
-// sheet.png: every group as a labelled grid of the shots.
-const section = (title: string, cells: Shot[], cols: number, width: number) =>
+// sheet.png: every group as a labelled grid of the shots (and masked.png, the same grid of the masked shots).
+const section = (title: string, cells: Shot[], cols: number, width: number, file: (s: Shot) => string) =>
   cells.length
     ? `<h2>${title}</h2><div class="grid" style="grid-template-columns:repeat(${cols},${width}px)">${cells
-        .map((s) => `<figure>${image(s.file)}<figcaption>${s.label} · ${s.tier}</figcaption></figure>`)
+        .map((s) => `<figure>${image(file(s))}<figcaption>${s.label} · ${s.tier}</figcaption></figure>`)
         .join("")}</div>`
     : "";
 const rows = (xs: Shot[]) => [...new Set(xs.map((s) => s.id))].join(" ");
 const desktop = shots.filter((s) => s.group === "1440x900" && !s.ref);
 const mobile = shots.filter((s) => s.group === "375x812");
-const refs = shots.filter((s) => s.ref);
+const refs = shots.filter((s) => s.ref && !s.gt);
+const gts = shots.filter((s) => s.gt);
 const drift = shots.filter((s) => s.group.startsWith("A drift"));
+const unconfirmed = (xs: Shot[]) => xs.some((s) => !s.accumConfirmed);
+const SHEET_W = 3 * 460 + 12 * 6 + 24;
+const sections = (file: (s: Shot) => string, masked: boolean) =>
+  (masked ? "<h2>masked shots · the home page's landscape (SkyFallbackBand, --ink) with its foot on the lab's horizon, at the band's real height · an approximation: the home page places the band at the viewport's foot</h2>" : "") +
+  section(`1440×900 DPR 2 — rows ${rows(desktop)}, columns high medium low`, desktop, 3, 460, file) +
+  section(`375×812 DPR 3 — rows ${rows(mobile)}, columns high medium low`, mobile, 3, 150, file) +
+  section(
+    `reference renders — 1440×900 DPR 2, high tier, scale 1, no reprojection, a ${REF_ACCUM}-frame mean${unconfirmed(refs) ? " — NOT in effect: the renderer predates T10, so these are ordinary renders of A and C" : ""}`,
+    refs,
+    2,
+    700,
+    file,
+  ) +
+  section(
+    `ground truth (gt=1) — the reference renders plus gt=1${unconfirmed(gts) ? " — NOT in effect: the renderer predates T10" : " · gt=1 does nothing until T12 reads it: until then these are the refs again"}`,
+    gts,
+    2,
+    700,
+    file,
+  ) +
+  section("A drift (10 s apart)", drift, 2, 560, file);
 await shootHtml(
-  `<!doctype html><meta charset="utf-8"><style>${SHEET_CSS}.grid img{width:100%}</style>` +
-    section(`1440×900 DPR 2 — rows ${rows(desktop)}, columns high medium low`, desktop, 3, 460) +
-    section(`375×812 DPR 3 — rows ${rows(mobile)}, columns high medium low`, mobile, 3, 150) +
-    section(`reference renders — 1440×900 DPR 2, high tier, scale 1, no reprojection, a ${REF_ACCUM}-frame mean${refs.some((s) => !s.accumConfirmed) ? " — NOT in effect: the renderer predates T10, so these are ordinary renders of A and C" : ""}`, refs, 2, 700) +
-    section("A drift (10 s apart)", drift, 2, 560),
+  `<!doctype html><meta charset="utf-8"><style>${SHEET_CSS}.grid img{width:100%}</style>` + sections((s) => s.file, false),
   `${OUT}/sheet.png`,
-  3 * 460 + 12 * 6 + 24,
+  SHEET_W,
+);
+await shootHtml(
+  `<!doctype html><meta charset="utf-8"><style>${SHEET_CSS}.grid img{width:100%}</style>` + sections((s) => s.masked, true),
+  `${OUT}/masked.png`,
+  SHEET_W,
 );
 
-const unconfirmed = refs.filter((s) => !s.accumConfirmed).map((s) => s.name);
-console.log(`${OUT} — ${shots.length} shots, ${cropEntries.length} crops${unconfirmed.length ? `; ${unconfirmed.join(", ")}: NOT reference renders (scale, reproject and accum have no effect before T10)` : ""}`);
+const notRefs = shots.filter((s) => s.ref && !s.accumConfirmed).map((s) => s.name);
+console.log(
+  `${OUT} — ${shots.length} shots (${shots.length} masked), ${cropEntries.length} crops${notRefs.length ? `; ${notRefs.join(", ")}: NOT reference renders (scale, reproject and accum have no effect before T10)` : ""}`,
+);
 await browser.close();
