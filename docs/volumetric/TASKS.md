@@ -667,3 +667,26 @@ T11 R3 (adopt its scratch probes: class asymmetry, residual, ΔL; the compositor
 staircase); A's preset with the sun covered; the cloud-at-sun spec (DECISIONS #204); the field's horizontal slices
 and C's rows (T10's LOD did not remove them).
 <!-- /M2 -->
+
+<!-- T12 -->
+### T12: lighting and sampling rebuild (BSM, adaptive march, ground truth)
+
+**Status:** see `handoffs/T12.md` (branch `vol/T12-lighting-rebuild`, from `feat/volumetric-lab` at `acafdb5`).
+
+**What:** the cloud model and its sampling, replaced rather than tuned: takram's density, Beer shadow map, octaves and
+beer-powder ported (MIT, `docs/volumetric/PORT.md`, `third_party/three-geospatial/LICENSE`), an adaptive primary march
+with Nubis switching, and `gt=1`, a tiled brute-force ground truth of the same model. DECISIONS #217–#229.
+
+**Files:** `density`, `bsm` (new), `lighting`, `march` `.glsl.ts`; `assemble.ts` (`GT_MARKER`, `VOL_BSM_SIZE`);
+`targets.ts` (the BSM pass and atlas, `createGtPipeline`, `outputFor` with `gt`); `types.ts` (`TIERS`, `LabState.gt`,
+`PipelineOutput.gt`, `CloudPipeline.fresh`, `PassContext.uniforms`, `VolDebug.bsm/gt`, the `bsm` module, two debug
+views); `lab-state.ts` (`gt`, `gtState`); `sun-cell.ts` (`edgeShift` 0.8); three lines of `renderer.ts` (#226); tests
+`vol-bsm.test.ts` (new), `vol-lab-state`, `vol-output`, `vol-assembly`.
+
+**Verify:** `/lab/clouds?…&gt=1` (ground truth; minutes at 720×450, B much longer), `&debug=bsm`, `&debug=basealt`;
+`LAB_URL=… RUN_DIR=.shots/volumetric-lab/T12 pnpm lab:shots` and `pnpm lab:gpu`; GT pairs in
+`.shots/volumetric-lab/T12/gt/`.
+
+**Next:** T13 merge (flip `DENSITY_BASE_ALT` to 1 and check `debug=basealt`; the photo calibration), T14 (temporal reuse:
+the real-time path's remaining error is the 0.35 target and four-sample history, not the model).
+<!-- /T12 -->

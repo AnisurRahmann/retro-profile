@@ -589,13 +589,14 @@ function createBsm(gl: WebGL2RenderingContext, tier: QualityTier) {
 
 /**
  * GT tiles (px): small enough that one draw through the worst cloud stays far under the watchdog (a 64² tile through
- * thin fringe lost the context). Tiles per frame adapt to the frame interval: up while frames take < GT_FAST_MS,
- * halved when one takes > GT_SLOW_MS (each tile is flushed as its own submission).
+ * thin fringe lost the context, and B's low sun lost it at 16²). Tiles per frame adapt to the frame's GPU time (or
+ * its interval, whichever is longer): up while < GT_FAST_MS, halved above GT_SLOW_MS. Each tile is flushed as its
+ * own submission.
  */
-const GT_TILE = 16;
-const GT_FAST_MS = 30;
-const GT_SLOW_MS = 70;
-const GT_MAX_PER_FRAME = 48;
+const GT_TILE = 4;
+const GT_FAST_MS = 60;
+const GT_SLOW_MS = 120;
+const GT_MAX_PER_FRAME = 1024;
 
 /** The tile order: a stride coprime to the count, so each frame's tiles are spread over the screen (even cost). */
 export function gtStride(count: number): number {
@@ -632,8 +633,9 @@ function createGtPipeline(gl: WebGL2RenderingContext): VolPipeline {
   gl.bindTexture(gl.TEXTURE_2D, dummy);
   gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RGBA16F, 1, 1);
   const tile = GT_TILE;
-  let perFrame = 4;
+  let perFrame = 1;
   let lastNow = -1;
+  let fence: WebGLSync | null = null;
   let next = 0;
   let sweep = 0;
   let fresh = false;
@@ -680,10 +682,15 @@ function createGtPipeline(gl: WebGL2RenderingContext): VolPipeline {
         frames = 0;
       }
       frames++;
-      if (lastNow >= 0) {
-        const interval = ctx.frame.nowMs - lastNow;
-        if (interval > GT_SLOW_MS) perFrame = Math.max(1, perFrame >> 1);
-        else if (interval < GT_FAST_MS) perFrame = Math.min(GT_MAX_PER_FRAME, perFrame + 1);
+      // One batch in flight at a time: rAF runs at 60 Hz whatever the GPU's backlog, and a growing queue is what trips
+      // the watchdog. The batch's wall time from submit to its fence (≈ its GPU time) sizes the next one.
+      if (fence) {
+        if (gl.clientWaitSync(fence, 0, 0) === gl.TIMEOUT_EXPIRED) return;
+        gl.deleteSync(fence);
+        fence = null;
+        const cost = ctx.frame.nowMs - lastNow;
+        if (cost > GT_SLOW_MS) perFrame = Math.max(1, perFrame >> 1);
+        else if (cost < GT_FAST_MS) perFrame = Math.min(GT_MAX_PER_FRAME, perFrame + Math.max(1, perFrame >> 3));
       }
       lastNow = ctx.frame.nowMs;
       const p = ctx.program("gt", GT_MAIN);
@@ -704,7 +711,12 @@ function createGtPipeline(gl: WebGL2RenderingContext): VolPipeline {
         gl.flush();
       }
       gl.disable(gl.SCISSOR_TEST);
-      if (next < count) return;
+      fence = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
+      gl.flush();
+      if (next < count) {
+        if (typeof window !== "undefined" && window.__vol) window.__vol.gt = { ...stats, progress: next / count, tilesPerFrame: perFrame };
+        return;
+      }
       // A sweep is complete: present it (one sample of the mean).
       const c = ctx.program("gt-composite", GT_COMPOSITE_MAIN);
       gl.bindFramebuffer(gl.FRAMEBUFFER, null);
@@ -723,6 +735,7 @@ function createGtPipeline(gl: WebGL2RenderingContext): VolPipeline {
     },
     dispose() {
       free();
+      if (fence) gl.deleteSync(fence);
       gl.deleteTexture(dummy);
     },
   };

@@ -46,6 +46,16 @@ const vec3 LIGHTING_SKY_W = vec3(0.029, 0.448, 0.523);
 const float LIGHTING_GROUND_ALBEDO = 0.3;
 const float LIGHTING_GROUND_SCALE = 1.0;
 const float LIGHTING_GROUND_STEP0 = 0.05;
+// Calibration round 2 (kept from T4/T10, not in takram): diffuse transmission through thick cloud, the two-stream
+// T ≈ 1 / (1 + ¾·τ·(1 − g)) beyond what the octaves keep. Without it the overcast deck (C, 13:00) read luma 0.25,
+// storm-dark: the deepest octave sees τ/128, and a deck's τ toward the sun is 30–120. A stratus deck (close to the
+// two-stream's infinite slab) keeps all of it. A cumulus keeps none (round 3): at T10's 0.5 its smooth 1/τ glow filled
+// the shaded lobes (A's bodyStd 0.104 → 0.067, below M2's 0.085); its light leaks out of its sides, and the octaves and
+// sky light already carry it. Its tint is half neutral (deep inside, the light has mixed with skylight).
+const float LIGHTING_DIFFUSE = 0.0;
+const float LIGHTING_DIFFUSE_STRATUS = 1.0;
+const float LIGHTING_DIFFUSE_G = 0.8;
+const float LIGHTING_DIFFUSE_NEUTRAL = 0.5;
 // Aerial perspective: e-folding distance (km) of the humid Sylhet haze between the camera and the clouds. The haze
 // takes the horizon's colour in the ray's azimuth (with the aureole), not the gradient at the ray's elevation.
 const float LIGHTING_HAZE_KM = 16.0;
@@ -56,7 +66,9 @@ const float LIGHTING_OVERCAST_LO = 0.6;
 const float LIGHTING_OVERCAST_HI = 0.95;
 // Precipitation darkens the base by up to this much.
 const float LIGHTING_PRECIP_DARK = 0.65;
-// VOL_GT: the light march's step inside the shape's support (≤ 25 m) and in empty air, and its iteration cap.
+// VOL_GT: the light march's step inside the shape's support (≤ 25 m, or the path / LIGHTING_GT_STEPS when that is
+// longer) and in empty air, and its iteration cap.
+const int LIGHTING_GT_STEPS = 128;
 const float LIGHTING_GT_STEP = 0.025;
 const float LIGHTING_GT_EMPTY = 0.1;
 // VOL_GT's march to the ground (the small bounce term): ≤ 50 m steps.
@@ -130,6 +142,8 @@ float lightingBruteDepth(vec3 p, vec3 dir, float salt, float stepKm) {
   float len = top.y;
   if (base.x > 0.0) len = min(len, base.x);
   len = min(len, VOL_MAX_MARCH);
+  // 128 steps over the path, each ≤ stepKm unless the path is longer than 128 × stepKm (a low sun: B's ~36 km).
+  stepKm = max(stepKm, len / float(LIGHTING_GT_STEPS));
   float j = lightingJitter(salt);
   float t = stepKm * j;
   float tau = 0.0;
@@ -203,7 +217,12 @@ vec3 cloudRadiance(vec3 p, vec3 rd, float density) {
   vec3 lightCol = moon > 0.5 ? vec3(0.75, 0.82, 1.0) * moonW * LIGHTING_MOON : uSunColor * uSunVisible * LIGHTING_SUN;
 
   float cosTheta = dot(rd, l);
-  vec3 radiance = lightCol * lightingOctaves(lightingLightDepth(p, l), cosTheta);
+  float tauL = lightingLightDepth(p, l);
+  vec3 radiance = lightCol * lightingOctaves(tauL, cosTheta);
+  float diffuseT = 1.0 / (1.0 + 0.75 * tauL * (1.0 - LIGHTING_DIFFUSE_G));
+  float diffuse = mix(LIGHTING_DIFFUSE_STRATUS, LIGHTING_DIFFUSE, smoothstep(0.0, 0.5, w.g));
+  vec3 diffuseCol = mix(lightCol, vec3(dot(lightCol, vec3(0.2126, 0.7152, 0.0722))), LIGHTING_DIFFUSE_NEUTRAL);
+  radiance += diffuseCol * max(diffuseT - exp(-tauL), 0.0) * (0.25 / LIGHTING_PI) * diffuse;
 
   // Sky light (takram's crude gradient, better than none in the shadows) and the ground's bounce.
   vec3 sky = lightingSkyIrradiance();

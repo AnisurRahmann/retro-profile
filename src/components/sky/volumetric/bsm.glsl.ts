@@ -27,12 +27,13 @@ uniform int uBsmCascade;
 const vec3 BSM_EXTENT = vec3(6.0, 20.0, 60.0);
 // The projection plane's height (km): the middle of the cumulus layer.
 const float BSM_PLANE_Y = 2.75;
-// takram's shadow march: ≤ 50 iterations, step = clamp(length / 50, 100 m, 1000 m), exit at T ≤ 1e-4, tail scale 2.
+// takram's shadow march: ≤ 50 iterations, step = clamp(length / 50, 100 m, 1000 m). takram exits at T ≤ 1e-4 and adds
+// a tail estimate; T12 round 1 integrates the whole column instead (to τ ≥ BSM_TAU_MAX): the deepest octave sees τ/128,
+// so a column cut at τ ≈ 9 left the bodies far brighter than the ground truth.
 const int BSM_STEPS = 50;
 const float BSM_MIN_STEP = 0.1;
 const float BSM_MAX_STEP = 1.0;
-const float BSM_MIN_T = 1e-4;
-const float BSM_TAIL_SCALE = 2.0;
+const float BSM_TAU_MAX = 300.0;
 // Below this light elevation (sin) the oblique projection degenerates: no map (lighting falls back to a march).
 const float BSM_MIN_LY = 0.05;
 // The moon is the key light when the sun's weight is below this × the moon's (LIGHTING_MOON / LIGHTING_SUN).
@@ -78,7 +79,6 @@ vec4 bsmColumn(vec2 uv, int c) {
   float tr = 1.0;
   float wd = 0.0;
   float wSum = 0.0;
-  float tail = 0.0;
   int n = 0;
   for (int i = 0; i < BSM_STEPS; i++) {
     if (t > len) break;
@@ -92,15 +92,11 @@ vec4 bsmColumn(vec2 uv, int c) {
       wSum += tr;
       n++;
     }
-    if (tr <= BSM_MIN_T) {
-      // takram: the optical depth past the cut-off decays with the samples it took to get there.
-      tail = min(BSM_TAIL_SCALE * dt * exp(float(1 - n)), dt * 0.5);
-      break;
-    }
+    if (tau >= BSM_TAU_MAX) break;
     t += dt;
   }
   if (n == 0) return vec4(len, 0.0, 0.0, 1.0);
-  return vec4(min(wd / wSum, len), sigmaSum / float(n), tau + tail, 1.0);
+  return vec4(min(wd / max(wSum, 1e-6), len), sigmaSum / float(n), tau, 1.0);
 }
 
 float bsmOpticalDepth(vec3 p, float offset) {

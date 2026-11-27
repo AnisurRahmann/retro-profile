@@ -474,3 +474,72 @@ The detail is in `docs/volumetric/TASKS.md` (M2) and the T9, T10 and T11 hand-of
 216. **`.next-*/` is ignored by git, ESLint and tsc** (T9 Request 4, T10 Request 5), so each worktree's dev server can
      use its own dist dir.
 
+
+## Volumetric clouds lab: T12 lighting rebuild (2026-11-28)
+
+217. **The cloud model is ported from @takram/three-clouds (MIT), not tuned on the old one.**
+     - Source: `github.com/takram-design-engineering/three-geospatial`, `packages/clouds`, commit
+       `b012ad06d858fc035d88aacfd73f092f93c994e4`. Licence copied to `third_party/three-geospatial/LICENSE`; every module
+       with ported code (`density`, `bsm`, `lighting`, `march` `.glsl.ts`) starts with "Ported from @takram/three-clouds
+       (MIT), <file>, <sha>". `docs/volumetric/PORT.md` maps each piece (port / adapt / drop) and its units to ours (km;
+       σ[km⁻¹] = 1000 × takram density).
+     - No dependency: no three, postprocessing or takram package, nothing vendored. The GLSL is re-expressed in our
+       modules; BRIEF §2's "never port code" is overridden for this permissive source by the T12 brief.
+218. **Density: takram's coverage filter, inverse-erosion shape, detail and linear profile, one layer per type.**
+     - `factor = 1 − coverage × (1 − (2h^0.35 − 1)²)`, `d = remap(mix(R, 1, 0.6), factor, factor + 0.6)`, then
+       `remap(d, 1 − shape, 1)`, then `remap(2d, 0.5·mix(detail⁶, 1 − detail, h 0.2→0.4), 1)`, then
+       `σ = 1000 × 0.2 × d × (0.75h + 0.25)` km⁻¹ (≤ 200). Layer depth: stratus 0.6, cumulus 2.5, Cb 8.5 km.
+     - takram's global coverage is 0.4 for broken skies and rises to 0.9 as the scene's coverage goes 0.6 → 0.95 (our R
+       already holds the clustering; at a fixed 0.4 state C's deck broke into cells).
+     - Removed: `DENSITY_EDGE_POW`, `DENSITY_EDGE_CUT`, `DENSITY_BASE_RAGGED`, the coverage floor. Nothing in GT or the
+       renders asked for them back. The weather-map contract is unchanged; A (T13's base altitude) is sampled and shifts
+       the base by (A − 0.5) × 0.6 km behind `DENSITY_BASE_ALT` (0 until T13 merges: A is a constant 1 today). Debug view
+       `basealt` shows it.
+219. **The density's mip LOD uses the display's pixel (uViewport), not the cloud target's**, so the ground truth and
+     the real-time path evaluate the same density whatever the target scale.
+220. **Primary march: takram's stepping, adapted, with Nubis switching; tier caps 192 / 128 / 96 (`TIERS.steps`).**
+     - Fine step 50 m + 0.3% of the entry distance, × 1.003 a step (takram's 1% / 1.01 gave 100–150-m steps at A's
+       5–10 km and smeared fringes against GT). Coarse probes (weather + shape, an upper bound of the support) at 2× the
+       fine step inside the weather's support, takram's long step × 4 (≤ 1 km) where the weather is empty. A hit steps
+       back once, never behind the last fine sample (else coarse and fine ping-pong); 8 empty fine samples → coarse.
+     - Round 1 (A, scale 1, against GT): the 4× coarse step skipped thin fringes (dark outlines in the difference).
+221. **Sun light: a Beer shadow map plus a 3-step jittered march.**
+     - BSM: 3 cascades centred on the camera's ground point, ±6 / ±20 / ±60 km, 512² (high) / 256² (`TIERS.bsmSize`), one
+       RGBA16F atlas. A texel is the column through (x, 2.75 km, z) along the key light (oblique projection, so a low
+       sun keeps the ground resolution). It stores front depth, mean σ and the column's whole τ; lookup
+       `τ = min(τmax, σ̄ · max(dTop − offset − d0, 0))`. Unlike takram, no T ≤ 1e-4 exit or tail: the column is
+       integrated to τ 300, because the deepest octave sees τ/128 (cut at τ ≈ 9, A's bodies read far brighter than GT).
+     - The short march: 3 steps, the first 50–100 m (jittered), doubling (≤ 0.7 km); BSM beyond. With no cascade (a
+       light below ~3°, or outside ±60 km) 4 shape-only steps from 0.25 km instead.
+222. **BSM refresh: at most one cascade per frame, never on a march frame**, when the wind has moved the field more than
+     half a texel or the light more than 0.1°; the lookup is shifted by the wind since that cascade's draw. A reset draws
+     all three at once. Measured (A, live, `__vol.bsm`): near / mid / far **4.9 / 1.5 / 0.5 Hz at wind 15**, 15 / 5 / 2
+     Hz at wind 60. The brief assumed ~4 m/s; `WIND_TIMELAPSE` 15 makes it 62.5 m/s. The shift is exact for the field's
+     rigid translation (only DETAIL's own drift isn't), so a threshold of several texels would be safe; kept as briefed.
+223. **Lighting terms.** 8 octaves, a = b = c = 0.5 (takram); our dual-lobe HG (0.8 / −0.2, 0.5) kept; takram's
+     beer-powder `1 − 0.8 e^(−0.15 σ)` replaces the view-angle powder; sky light `E_sky/4π × (0.5 + 0.5h)` with
+     `E_sky = π (0.029 horizon + 0.448 mid + 0.523 zenith)` (the gradient's bands integrated over the hemisphere); ground
+     bounce `0.3/π × (E_sky + (1 − cov) E_sun cos) × e^(−τ↓) / 4π` with a 2-step march down. Dropped: T10's +100/+400 m AO
+     probes. **Kept (round 2):** the two-stream diffuse term 1/(1 + ¾τ(1 − g)) − e^(−τ) (stratus 1, cumulus 0.5): without
+     it C's noon deck read luma 0.25.
+224. **Haze: 16 km, toward the horizon colour in the ray's azimuth** (skyGradient at ≤ 2° elevation, aureole
+     included), so far clouds fade into the horizon, not into zenith blue. No photo references yet (T13): 16 km is from
+     the brief's 12–20 km for humid Sylhet, pending the photo comparison.
+225. **Ground truth: `gt=1`.** `parseLabState` (via `gtState`) forces scale 1, reproject 0, single output and
+     accum ≥ 64. A pass whose main starts with `GT_MARKER` compiles with `#define VOL_GT`: the same density, phase,
+     octaves, powder, diffuse, sky and ground light, sampled by brute force (PORT.md). Drawn in scissored 4×4 tiles in a
+     coprime-stride order, each flushed, one batch in flight behind a fence, batches sized to 60–120 ms of GPU; each
+     sweep gets fresh hash jitter and an R2 sub-pixel offset and is one sample of the renderer's mean
+     (`CloudPipeline.fresh`). Larger tiles, or batches without the fence, lost the WebGL context (the GPU queue runs
+     ahead of rAF). B's low sun forced the "128 steps" rule for long light paths and τ-adaptive primary steps.
+226. **`renderer.ts` touched in three lines for T12**: `PassContext.uniforms` (the BSM reads the key light), the
+     reference mean folds a frame only when `pipeline.fresh()` (GT), and `reproject=0` doesn't invalidate a GT
+     pipeline (that restarts its sweep). `types.ts`: `TIERS` gains `bsmSize` (steps 192/128/96, light steps 3),
+     `LabState.gt`, `PipelineOutput.gt`, `CloudPipeline.fresh`, `VolDebug.bsm` / `.gt`, the `bsm` module in
+     `GLSL_MODULES` (between density and lighting) and the `bsm` / `basealt` shader debug views.
+227. **Approximation error is measured on 4×4 box-filtered luma at DPR 1** (T11 used 8×8 at DPR 2): the GT is
+     anti-aliased (sub-pixel jitter), so raw per-pixel p99 only measures edge aliasing.
+228. **cloudAtSun=edge: `SUN_CELL.edgeShift` 0.7 → 0.8.** The new march keeps the fringe the old one skipped: at 0.7
+     B's disc centre read T 0.08–0.10 (needs 0.14–0.65), at 0.8 0.36–0.45 on every tier, at 0.9 0.74–0.85.
+229. **Tier GPU cost rose** (`lab:gpu`, T12 run): desktop high layered ~4.9–5.1 ms (M2 3.5–3.9), still OVER 2.5;
+     mobile low layered 1.2–1.8 ms + compositor, under 3. T14 owns the temporal side (4×4 reuse).

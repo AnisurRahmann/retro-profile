@@ -579,7 +579,7 @@ export type VolDebug = {
   /** T12: Beer-shadow-map draws per cascade since the pipeline started, and the seconds it has run. */
   bsm?: { draws: number[]; seconds: number };
   /** T12, gt=1: completed sweeps, the last sweep's wall time (ms), frames per sweep and tiles per frame. */
-  gt?: { sweeps: number; sweepMs: number; frames: number; tilesPerFrame: number; tile: number };
+  gt?: { sweeps: number; sweepMs: number; frames: number; tilesPerFrame: number; tile: number; progress?: number };
 };
 
 declare global {

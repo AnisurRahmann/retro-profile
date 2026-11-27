@@ -24,10 +24,15 @@ const float DENSITY_DETAIL_KM = 0.32;
 // takram: σ = density × scatteringCoefficient (1 m⁻¹ = 1000 km⁻¹), density = saturate(d × densityScale × profile).
 const float DENSITY_PER_KM = 1000.0;
 const float DENSITY_SCALE = 0.2;
-// takram's coverage remap: factor = 1 − COVERAGE × heightScale, density = remap(mix(R, 1, WIDTH), factor,
-// factor + WIDTH). Our map's R already holds the clustering and the mean coverage (T2), so COVERAGE is a constant
-// chosen so that R = 0 stays clear at the layer's widest (≤ 1 − WIDTH) and R = 1 is a dense core.
+// takram's coverage remap: factor = 1 − coverage × heightScale, density = remap(mix(R, 1, WIDTH), factor,
+// factor + WIDTH). Our map's R already holds the clustering and the mean coverage (T2), so takram's global coverage is
+// LO for broken skies (R = 0 stays clear at the layer's widest, ≤ 1 − WIDTH; R = 1 is a dense core) and rises to HI
+// as the scene's coverage goes from OVERCAST_LO to OVERCAST_HI: at LO an overcast deck was broken into cells with
+// blue lanes (the remap caps at 0.67 and the shape cuts through it).
 const float DENSITY_COVERAGE = 0.4;
+const float DENSITY_COVERAGE_HI = 0.9;
+const float DENSITY_OVERCAST_LO = 0.6;
+const float DENSITY_OVERCAST_HI = 0.95;
 const float DENSITY_FILTER_WIDTH = 0.6;
 // takram's shapeAlteringBias: heightScale = 1 − (2 h^BIAS − 1)², widest at h = 0.5^(1/BIAS) (14% up), round tops.
 const float DENSITY_ALTER_BIAS = 0.35;
@@ -129,7 +134,8 @@ float densityCoverage(float alt, vec4 w, out float h) {
   float anvil = smoothstep(0.75, 1.0, w.g) * smoothstep(0.62, 0.85, h);
   float hs = mix(densityAlter(h), 1.0, anvil);
   float local = mix(w.r, max(w.r, 0.85), anvil);
-  float factor = 1.0 - DENSITY_COVERAGE * hs;
+  float coverage = mix(DENSITY_COVERAGE, DENSITY_COVERAGE_HI, smoothstep(DENSITY_OVERCAST_LO, DENSITY_OVERCAST_HI, uCoverage));
+  float factor = 1.0 - coverage * hs;
   return clamp(remap(mix(local, 1.0, DENSITY_FILTER_WIDTH), factor, factor + DENSITY_FILTER_WIDTH, 0.0, 1.0), 0.0, 1.0);
 }
 
@@ -182,14 +188,15 @@ float cloudDensity(vec3 p, float lod) {
 }
 
 // An upper bound of cloudDensity's support for the empty-space probe (march's coarse steps, the GT's 100-m steps):
-// weather and shape only, the detail's erosion at its weakest. Zero here means zero at every lod.
+// weather and shape only, the detail's erosion at its weakest. Zero here means zero at every lod; negative means the
+// weather itself is empty here (outside the layer or its coverage), where the march may take takram's long steps.
 float densityProbe(vec3 p) {
   float alt = densityAltitude(p);
-  if (alt < VOL_CLOUD_BASE - 0.5 * DENSITY_BASE_ALT_KM || alt > VOL_CB_TOP + 0.5 * DENSITY_BASE_ALT_KM) return 0.0;
+  if (alt < VOL_CLOUD_BASE - 0.5 * DENSITY_BASE_ALT_KM || alt > VOL_CB_TOP + 0.5 * DENSITY_BASE_ALT_KM) return -1.0;
   vec4 w = densityWeather(p);
   float h;
   float d = densityCoverage(alt, w, h);
-  if (d <= 0.0) return 0.0;
+  if (d <= 0.0) return -1.0;
   vec4 s = densityShape(densityAdvect(p, alt), w.g, length(p.xz), densityFootprint(p), 0.0);
   float lowFbm = s.g * 0.625 + s.b * 0.25 + s.a * 0.125;
   float shape = clamp(remap(s.r, lowFbm - 1.0, 1.0, 0.0, 1.0), 0.0, 1.0);

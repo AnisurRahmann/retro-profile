@@ -15,16 +15,27 @@
  * jitter every frame, and lighting by brute force (lighting.glsl.ts).
  */
 export const marchGlsl = /* glsl */ `
-// takram: minStepSize 50 m, maxStepSize 1000 m, perspectiveStepScale 1.01.
+// takram: minStepSize 50 m, maxStepSize 1000 m, perspectiveStepScale 1.01 (the step starts at 50 m + 1% of the entry
+// distance and grows 1% an iteration). T12 calibration round 1: the fine step starts at 50 m + NEAR × the entry
+// distance and grows by GROWTH, because takram's 1% gave 100–150-m steps at A's 5–10 km and smeared thin fringes
+// against the ground truth; the coarse step keeps takram's growth.
 const float MARCH_MIN_STEP = 0.05;
 const float MARCH_MAX_STEP = 1.0;
 const float MARCH_PERSPECTIVE = 1.01;
-// A coarse step is this many fine steps (≤ MARCH_MAX_STEP); this many empty fine samples in a row → coarse again.
-const float MARCH_COARSE = 4.0;
+const float MARCH_NEAR = 0.003;
+const float MARCH_GROWTH = 1.003;
+// A coarse step inside the weather's support is this many fine steps (Nubis: 2; round 1: 4 skipped thin fringes); where
+// the weather itself is empty, takram's step (50 m + 1% of the distance) × MARCH_SKIP, ≤ MARCH_MAX_STEP. This many
+// empty fine samples in a row → coarse again.
+const float MARCH_COARSE = 2.0;
+const float MARCH_SKIP = 4.0;
 const int MARCH_EMPTY_RUN = 8;
-// VOL_GT: the fine and empty-air steps (km) and the iteration cap.
+// VOL_GT: the fine and empty-air steps (km) and the iteration cap. Inside cloud the step is 10 m wherever a step's
+// optical depth would pass MARCH_GT_TAU (every dense body, and the entry of every surface, where it restarts at 10 m),
+// growing by at most 2× a step up to the 100 m of empty air in thin cloud (B's low-sun views otherwise cost ~1.8 h).
 const float MARCH_GT_FINE = 0.01;
 const float MARCH_GT_EMPTY = 0.1;
+const float MARCH_GT_TAU = 0.05;
 const int MARCH_GT_ITER = 4000;
 
 // The view ray's span inside the cloud shell (tStart, tEnd); tEnd <= tStart = no clouds on this ray.
@@ -94,8 +105,8 @@ vec4 marchClouds(vec3 ro, vec3 rd) {
     float growth = 1.0;
     const int iter = MARCH_GT_ITER;
 #else
-    float fine = MARCH_MIN_STEP + (MARCH_PERSPECTIVE - 1.0) * span.x;
-    float growth = MARCH_PERSPECTIVE;
+    float fine = MARCH_MIN_STEP + MARCH_NEAR * span.x;
+    float growth = MARCH_GROWTH;
     const int iter = VOL_STEPS;
 #endif
     bool coarse = true;
@@ -106,16 +117,20 @@ vec4 marchClouds(vec3 ro, vec3 rd) {
     for (int i = 0; i < iter; i++) {
       if (t > span.y) break;
       vec3 p = ro + rd * t;
-#ifdef VOL_GT
-      float big = MARCH_GT_EMPTY;
-#else
-      float big = min(fine * MARCH_COARSE, MARCH_MAX_STEP);
-#endif
       if (coarse) {
-        if (densityProbe(p) > 0.0) {
+        float probe = densityProbe(p);
+#ifdef VOL_GT
+        float big = MARCH_GT_EMPTY;
+#else
+        float big = probe < 0.0 ? min((MARCH_MIN_STEP + (MARCH_PERSPECTIVE - 1.0) * t) * MARCH_SKIP, MARCH_MAX_STEP) : fine * MARCH_COARSE;
+#endif
+        if (probe > 0.0) {
           // A hit: step back once and go on at the fine step.
           coarse = false;
           empty = 0;
+#ifdef VOL_GT
+          fine = MARCH_GT_FINE;
+#endif
           t = max(sampled, t - big);
           continue;
         }
@@ -123,8 +138,11 @@ vec4 marchClouds(vec3 ro, vec3 rd) {
         fine *= growth;
         continue;
       }
-      float dt = fine;
       float sigma = cloudDensity(p, 0.0);
+#ifdef VOL_GT
+      fine = clamp(MARCH_GT_TAU / max(sigma, 1e-3), MARCH_GT_FINE, min(MARCH_GT_EMPTY, 2.0 * fine));
+#endif
+      float dt = fine;
       if (sigma > 0.0) {
         empty = 0;
         float a = exp(-sigma * dt);
