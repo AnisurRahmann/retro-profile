@@ -545,3 +545,69 @@ The detail is in `docs/volumetric/TASKS.md` (M2) and the T9, T10 and T11 hand-of
 229. **Tier GPU cost rose** (`lab:gpu`, `.shots/volumetric-lab/T12/gpu.json`): desktop high layered A / B / C
      5.49 / 4.36 / 3.84 ms (M2 3.52 / 3.67 / 3.94), still OVER 2.5; mobile low layered 2.00 / 1.79 / 0.90 ms + compositor
      0.7–0.8, under 3 (A at 2.84 is tight). T14 owns the temporal side (4×4 reuse).
+
+## Volumetric clouds lab: T13 base altitude, photo references, ground truth and masked shots (2026-11-28)
+
+The detail is in `docs/volumetric/TASKS.md` (T13) and `docs/volumetric/handoffs/T13.md`. T13 wrote this section itself,
+in the number range the conductor reserved for it (#230–#239).
+
+230. **The weather map's A channel is the cloud-base offset: A = 0.5 + offsetKm / 0.6.**
+     - 0.5 is the shaders' own `GEOMETRY.CLOUD_BASE` (1.5 km); a byte's full range spans ±0.3 km, and the encoding clamps
+       there. T12 decodes `(A − 0.5) · 0.6`. Until T12 reads it, nothing changes on screen: the shaders sample `.rgb`.
+     - The offset is one octave of value noise on a 3×3 lattice of the 40-km tile (13.3-km cells), re-scaled per map to span
+       −1..1, times the texel's type amplitude: cumulus ±0.25 km, cumulonimbus ±0.2 km, stratus ±0.08 km, interpolated
+       where the type channel blends. Every seed then spans its whole amplitude.
+     - The forced cell (`cloudAtSun`) pins the offset to 0 through its whole radius, fading with the stamp's own gaussian
+       tail beyond it. Its clear wedge pins it wherever it clears coverage. The sun's cloud renders at exactly 1.5 km.
+     - Why: every base sat at 1.5 km, so distant bases lined up into ruler-straight dark strips at the horizon (M2).
+231. **"Autocorrelation length" means the lag where the direction-averaged normalised autocorrelation first falls below 0.1.**
+     - On the shipped bytes it reads 9.2–13.4 km over seeds 1–240, none outside the brief's 8–15 km. The test covers the
+       shortest and the longest of those seeds (156 and 103).
+     - A 1/e or a 50% reading gives about 0.6 of a value-noise lattice's cell (7–9 km here), and no lattice with 8–15-km
+       cells could pass it. The 10% reading measures the feature size, which is what "a period of 8–15 km" names.
+     - One lattice, not several. A 4×4 lattice fell under 8 km for 1 of 48 seeds on its own; added to the 3×3 (weight 0.8),
+       with or without a 5×5 beside it, it did for 4–14 of 240: more nodes shorten the measured length.
+232. **The photos are the owner's and stay out of git.** `.gitignore` ignores `docs/volumetric/refs/*.jp*g`. The folder
+     ships its README (what to shoot, how to fill `refs.json`, what the masked shots approximate) and an empty `refs.json`.
+     Free-licence stock photos are allowed; they are not committed either.
+233. **No image dependency. EXIF is parsed by hand and the pixels are decoded by Chromium.**
+     - `scripts/probe/lab-exif.mts` walks the JPEG's segments to the first Exif APP1 and reads `FocalLengthIn35mmFilm` from
+       IFD0 or its Exif sub-IFD, both byte orders, returning null on anything corrupt. It is tested on fixtures built in the
+       test (JFIF, padding, ICC and XMP segments around the Exif one; truncations and bad offsets). Its first run on a real
+       phone's JPEG is still to come: there was no photo to try it on.
+     - The field of view is `2·atan(18 / f)` across the photo's long side (a 35 mm frame is 36 mm wide; a portrait photo's
+       figure is its vertical one). `hFovDeg` in `refs.json` is the fallback, for files without the tag.
+     - `lab-refs.mts` decodes through Playwright's Chromium (`createImageBitmap`: EXIF orientation applied, sRGB), the
+       decoder the repo already has.
+     - `pnpm lab:refs --grid <photo>` writes the photo under a labelled pixel grid, because macOS has no built-in way to
+       read a pixel coordinate off a picture, and `sunPx` and `horizonRow` need one.
+234. **A photo is measured at the lab's scale.** `lab-refs` box-filters each photo to 33.7 device px per degree, the
+     1440×900 DPR 2 frame's, before any px-based metric: then `edgeWidth`, `bodyStd`'s 41×41 boxes and `baseTop`'s 2000-px
+     regions mean on a photo what they mean on a lab shot. Photos are only ever shrunk. Above 16 megapixels Chromium
+     reduces one by a whole factor first, never below the lab's scale.
+235. **The ratio metrics use linear luminance, and their cloud rule holds by day only.**
+     - `sunRatio`, `baseTop` and `lumSpread` are ratios of linear luminance (the sRGB bytes decoded), which an exposure
+       change leaves alone. T9's `luma` is the encoded brightness the eye reads; ratios of it drift about 1–2% per stop.
+     - Cloud is "not sky", sky being saturated blue (HSV saturation ≥ 0.3, hue 190–250°). At dusk the sky is neither blue
+       nor grey, so `baseTop` and `lumSpread` are null for B and B-gt, not a misleading number. The brief asked that of
+       `baseTop` only; `lumSpread` shares the mask, so it gets the same limit.
+236. **`sunRatio`'s far ring is 30–40° unless the frame holds 85–95°.** The brief's 85–95° ring (the 90° scattering angle)
+     is nowhere in a 1× phone frame (about 69°) and at most a sliver of the lab's 85° one. `sunRatio` uses it only when the
+     frame holds 400 px of it, else the fixed 30–40° ring, which both frames hold above the horizon. `sunFarDeg` records
+     which. A fixed fallback, rather than "as far as the frame reaches", keeps the lab and the photo on the same angles.
+237. **The lab's sun position is computed, and the frame metrics live in a new `frames[]` array.**
+     - `window.__vol` exposes no sun position. `sunPxOf` (lab-metrics) projects it from the state: `sceneFor` gives the sun's
+       bearing and elevation and the camera basis, and the projection reads the shader's `viewRay` backwards.
+     - `metrics.json` keeps T9's `summary[]` exactly as it was (the 1440×900 shots, the crop means). `frames[]` is new: one
+       entry per shot, desktop and mobile, with `frameEdgeWidth` and `frameBodyStd` (T9's two metrics over the whole sky
+       above the horizon, in device px) and the ratios. `lab-refs` writes the same names, so the two files diff.
+238. **A masked shot is `SkyFallbackBand` laid out by the site's own CSS.** `lab-shots` renders the first-paint fallback to
+     static markup (the component imported read-only), injects it into the lab page after the shot, forces every layer to
+     `--ink`, hides the glow and the rest of the page, and reads the band back as an alpha mask with its foot on the lab's
+     horizon. Its height is whatever `--band-h` resolves to there: 162 px at 1440×900 (18vh), 113.7 px at 375×812 (14svh).
+     The mask is composited in Node onto the same frame as the shot. It is an approximation, by design (`refs/README.md`):
+     the home page pins the band to the viewport's foot, and below 1100 px it draws the postcard's stage scene instead.
+239. **The `-gt` states are the refs plus `gt=1`, and wait 15 minutes for the mean.** A-gt, A-away-gt, B-gt and C-gt join
+     the default set (ten states). `gt` is T12's parameter and a renderer that never read it can't be told apart from one
+     that did, so until T12 lands the probe says so once and the shots equal the refs. `pair-<state>-gt.png` puts each crop
+     of `<state>-high` beside `<state>-gt`'s.

@@ -3,8 +3,11 @@
  * src/components/sky/volumetric/types.ts (WeatherMapParams → WeatherMap).
  *
  * Channels (128×128 RGBA8): R coverage · G type (0 stratus, 0.5 cumulus, 1 cumulonimbus) ·
- * B precipitation · A unused. The noise lattices wrap and the cells wrap, so the map tiles with
- * no seam under REPEAT.
+ * B precipitation · A the cloud-base offset (T13): A = 0.5 + offsetKm / BASE_RANGE_KM, with 0.5 the shaders'
+ * own GEOMETRY.CLOUD_BASE. Until T12 reads it, the shaders sample .rgb and A changes nothing on screen.
+ * The noise lattices wrap and the cells wrap, so the map tiles with no seam under REPEAT.
+ * The base offset is a seeded low-frequency field (cells of 13.3 km) scaled by each texel's type; the forced cell
+ * and its clear wedge pin it to 0 (A = 0.5).
  *
  * Coverage follows the brief's formula: cov = clamp(n·1.4 − (1 − coverage)·1.1, 0, 1), where n is
  * seeded, wrapped, low-frequency value noise shaped per type:
@@ -57,6 +60,31 @@ const CELL_TYPE_HI = 0.6;
 /** Precipitation ramps in over this coverage band, so it sits under the dense cells. */
 const PRECIP_COVERAGE_LO = 0.45;
 const PRECIP_COVERAGE_HI = 0.95;
+
+// ── The cloud-base offset (T13): the A channel ────────────────────────────────────────────────────────────────
+
+/**
+ * A = 0.5 + offsetKm / BASE_RANGE_KM, clamped to 0..1: the byte's full range spans ±BASE_RANGE_KM around the
+ * neutral 0.5. T12's shaders decode offsetKm = (A − 0.5) · BASE_RANGE_KM and lift or lower the cloud base by it.
+ */
+export const BASE_RANGE_KM = 0.6;
+/**
+ * The offset's amplitude in km, by the texel's type: how far a base can move. Cumulus the most (fair-weather bases
+ * follow the ground), cumulonimbus a little less, stratus nearly flat.
+ */
+export const BASE_AMPLITUDE_KM: Record<CloudType, number> = { stratus: 0.08, cumulus: 0.25, cumulonimbus: 0.2 };
+/**
+ * The offset is one octave of value noise on a BASE_FREQ × BASE_FREQ lattice: cells of WEATHER_MAP_KM / BASE_FREQ km
+ * (13.3 km), so the clouds of one cluster share a base and the next cluster's differs. On the shipped bytes, the
+ * field's autocorrelation length (the tests define it) is 9.2–13.4 km over seeds 1–240, inside the brief's 8–15 km;
+ * finer lattices, alone or added to this one, fell under 8 km for some of those seeds.
+ */
+const BASE_FREQ = 3;
+
+/** offsetKm → the A channel's value (0..1). */
+export const encodeBaseOffset = (offsetKm: number): number => clamp01(0.5 + offsetKm / BASE_RANGE_KM);
+/** The A channel's value (0..1) → offsetKm (what T12's shaders compute). */
+export const decodeBaseOffset = (a: number): number => (a - 0.5) * BASE_RANGE_KM;
 
 const SIZE = WEATHER_MAP_SIZE;
 const clamp01 = (v: number) => Math.min(1, Math.max(0, v));
@@ -159,12 +187,62 @@ function stratusField(seed: number): Float32Array {
 /** The patchy field's type: a cumulonimbus sky is a cumulus field with embedded CB cells. */
 const fieldType = (t: CloudType) => (t === "stratus" ? CLOUD_TYPE_VALUE.stratus : CLOUD_TYPE_VALUE.cumulus);
 
+/** The amplitude at a type-channel value, interpolated between the three types as the type channel itself blends. */
+function baseAmplitudeKm(typeValue: number): number {
+  const mid = CLOUD_TYPE_VALUE.cumulus;
+  if (typeValue <= mid) {
+    const k = typeValue / mid;
+    return BASE_AMPLITUDE_KM.stratus + k * (BASE_AMPLITUDE_KM.cumulus - BASE_AMPLITUDE_KM.stratus);
+  }
+  const k = (typeValue - mid) / (CLOUD_TYPE_VALUE.cumulonimbus - mid);
+  return BASE_AMPLITUDE_KM.cumulus + k * (BASE_AMPLITUDE_KM.cumulonimbus - BASE_AMPLITUDE_KM.cumulus);
+}
+
+/**
+ * The base-offset field, −1..1: smoothstep value noise on a BASE_FREQ lattice, re-scaled per map so that its
+ * lowest and highest lattice values are −1 and 1 (the interpolated noise never passes its lattice values). Every
+ * seed then spans its whole amplitude.
+ */
+function baseField(seed: number): Float32Array {
+  const a = lattice(latticeSeed(seed, 104), BASE_FREQ);
+  let lo = Infinity;
+  let hi = -Infinity;
+  for (const v of a) {
+    if (v < lo) lo = v;
+    if (v > hi) hi = v;
+  }
+  const k = 2 / (hi - lo || 1);
+  const out = new Float32Array(SIZE * SIZE);
+  for (let y = 0; y < SIZE; y++) {
+    const v0 = (y + 0.5) / SIZE;
+    const row = y * SIZE;
+    for (let x = 0; x < SIZE; x++) out[row + x] = (sampleLattice(a, BASE_FREQ, (x + 0.5) / SIZE, v0) - lo) * k - 1;
+  }
+  return out;
+}
+
+/**
+ * The forced cell pins the base offset (km) to 0 through its footprint: fully where the stamp's strength is still
+ * what it is at the cell's radius, fading with the stamp's own tail beyond it.
+ */
+const CELL_PIN_LO = 0.005;
+const CELL_PIN_HI = Math.exp(-CELL_FALLOFF);
+
 /**
  * One gaussian cell at map uv (u, v), radius in uv, wrapped across the edges (toroidal distance):
  * coverage = max(cov, s) with s = exp(−CELL_FALLOFF·(d/r)²), and the type channel blended to
  * `typeValue` through the dense core. A radius of 0 is a point cell (only its centre texel).
+ * With `off` (the base offset in km) the cell also pins it to 0 (T13: the forced cell; the storm cells don't).
  */
-function stampCell(cov: Float32Array, type: Float32Array, u: number, v: number, radius: number, typeValue: number): void {
+function stampCell(
+  cov: Float32Array,
+  type: Float32Array,
+  u: number,
+  v: number,
+  radius: number,
+  typeValue: number,
+  off?: Float32Array,
+): void {
   const invR2 = radius > 0 ? 1 / (radius * radius) : Number.POSITIVE_INFINITY;
   for (let y = 0; y < SIZE; y++) {
     let dv = Math.abs((y + 0.5) / SIZE - v);
@@ -179,6 +257,7 @@ function stampCell(cov: Float32Array, type: Float32Array, u: number, v: number, 
       if (s > cov[i]!) cov[i] = s;
       const blend = smoothstep(CELL_TYPE_LO, CELL_TYPE_HI, s);
       type[i] = type[i]! + (typeValue - type[i]!) * blend;
+      if (off) off[i] = off[i]! * (1 - smoothstep(CELL_PIN_LO, CELL_PIN_HI, s));
     }
   }
 }
@@ -189,8 +268,14 @@ const CLEAR_SOFT = 0.45;
 /**
  * Clears coverage inside the forced cell's wedge (cloudAtSun=edge): a segment (u0, v0) → (u1, v1) in map uv, half-width
  * r0 → r1 along it, measured to the nearest wrapped copy of each texel (the segment may be most of the map long).
+ * The base offset `off` (km) is scaled by the same factor, so it is 0 wherever the wedge clears the sky and the
+ * field's again wherever the coverage is kept.
  */
-function stampClear(cov: Float32Array, c: NonNullable<NonNullable<WeatherMapParams["forcedCell"]>["clear"]>): void {
+function stampClear(
+  cov: Float32Array,
+  off: Float32Array,
+  c: NonNullable<NonNullable<WeatherMapParams["forcedCell"]>["clear"]>,
+): void {
   const su = c.u1 - c.u0;
   const sv = c.v1 - c.v0;
   const len2 = su * su + sv * sv || 1e-12;
@@ -209,6 +294,7 @@ function stampClear(cov: Float32Array, c: NonNullable<NonNullable<WeatherMapPara
         }
       }
       cov[row + x] = cov[row + x]! * keep;
+      off[row + x] = off[row + x]! * keep;
     }
   }
 }
@@ -236,14 +322,17 @@ export const generateWeatherMap: GenerateWeatherMap = (p) => {
   for (let i = 0; i < texels; i++) cov[i] = clamp01(n[i]! * 1.4 - (1 - p.coverage) * 1.1);
   const type = new Float32Array(texels).fill(fieldType(p.type));
   if (p.type === "cumulonimbus") stampStormCells(cov, type, p.seed);
-  if (p.forcedCell?.clear) stampClear(cov, p.forcedCell.clear);
-  if (p.forcedCell) stampCell(cov, type, p.forcedCell.u, p.forcedCell.v, p.forcedCell.radius, CLOUD_TYPE_VALUE.cumulus);
+  // The base offset (T13) is the field scaled by the type each texel ended up with.
+  const base = baseField(p.seed);
+  const off = Float32Array.from(type, (t, i) => baseAmplitudeKm(t) * base[i]!);
+  if (p.forcedCell?.clear) stampClear(cov, off, p.forcedCell.clear);
+  if (p.forcedCell) stampCell(cov, type, p.forcedCell.u, p.forcedCell.v, p.forcedCell.radius, CLOUD_TYPE_VALUE.cumulus, off);
   const out = new Uint8Array(texels * 4);
   for (let i = 0; i < texels; i++) {
     out[4 * i] = byte(cov[i]!);
     out[4 * i + 1] = byte(type[i]!);
     out[4 * i + 2] = byte(p.precipitation * smoothstep(PRECIP_COVERAGE_LO, PRECIP_COVERAGE_HI, cov[i]!));
-    out[4 * i + 3] = 255;
+    out[4 * i + 3] = byte(encodeBaseOffset(off[i]!));
   }
   return out;
 };

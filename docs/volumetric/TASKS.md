@@ -20,6 +20,7 @@ don't collide. The detail goes in `handoffs/<id>.md`.
 | **T10** Realism: LOD, scattering, aureole | Claude Code | T8 | `density`, `lighting`, `march`, `background` `.glsl.ts`, `noise-gpu.ts` filtering, `applyReviewParams` in `renderer.ts` | (session brief) |
 | **T11** Checkerboard reconstruction, layered output | Claude Code | T8 | `reproject.glsl.ts`, `targets.ts`, `tiers.ts`, `CloudPipeline` in `types.ts`, the lab page shell, the output wiring in `renderer.ts` | (session brief) |
 | **M2** Merge and review of T9–T11 | Claude Code | T9–T11 | everything volumetric (review fixes), BRIEF, DECISIONS | inline |
+| **T13** Base altitude, photo refs, GT and masked shots | GLM | M2 | `weather-map.ts` + tests, `scripts/probe/lab-*.mts` + package scripts, `docs/volumetric/refs/**`, BRIEF "Tools" (append), `.gitignore` (one line) | inline (the conductor's prompt) |
 
 **Order.** T1, T2, T3 and T4 can run in parallel once T0 is merged. T5 needs T4, and T6 needs T3. M1 waits for all
 six. Then T7, then T8. T8 ends with status `needs-human`: the owner reviews the lab before anything reaches the home
@@ -690,3 +691,85 @@ views); `lab-state.ts` (`gt`, `gtState`); `sun-cell.ts` (`edgeShift` 0.8); three
 **Next:** T13 merge (flip `DENSITY_BASE_ALT` to 1 and check `debug=basealt`; the photo calibration), T14 (temporal reuse:
 the real-time path's remaining error is the 0.35 target and four-sample history, not the model).
 <!-- /T12 -->
+
+---
+
+<!-- T13 -->
+### T13: base altitude in the weather map, photo references, ground-truth and masked shots
+
+**Status:** done (2026-11-28, `vol/T13-refs-basealt`, from `feat/volumetric-lab` at the M2 merge). The A channel is in and
+tested; it changes nothing on screen until T12 decodes it. The photo tools are built, but have only run on synthetic
+JPEGs: `refs.json` is empty until the owner shoots the photos (`refs/README.md`), so the lab-against-photo comparison
+is still to be made. `gt=1` is inert until T12 reads it, so the `-gt` shots are the refs again for now.
+
+**Files:**
+- `src/lib/sky/volumetric/weather-map.ts`: the A channel. `BASE_RANGE_KM` (0.6), `BASE_AMPLITUDE_KM`, `encodeBaseOffset` /
+  `decodeBaseOffset`, the base-offset field (one value-noise octave, a 3×3 lattice), the amplitude by the texel's type, and
+  the forced cell's and the clear wedge's pin. R, G and B are byte-identical to M2's.
+- Tests: `tests/unit/vol-weather-map.test.ts` (40, was 30).
+- `scripts/probe/lab-exif.mts`: `exifFocalLength35` (the APP1 segment by hand), `hFovDeg35`.
+- `scripts/probe/lab-image.mts`: `boxResample`, `luminancePlane`, `compositeOver`.
+- `scripts/probe/lab-metrics.mts`: `cloudMask`, `lumSpread`, `baseTop`, `sunRatio`, `horizonCalm`, `measureRatios`,
+  `sunPxOf`, `labPxPerDeg`, `roundedRatios`, with their constants.
+- `scripts/probe/lab-refs.mts`: `pnpm lab:refs`, and `--grid <photo>`.
+- `scripts/probe/lab-shots.mts`: the `-gt` states, `pair-<state>-gt.png`, `<name>-masked.png` and `masked.png`,
+  `frames[]` in `metrics.json`.
+- Tests: `tests/unit/vol-lab-refs.test.ts` (23, new).
+- `package.json`: `lab:refs`. `.gitignore`: one line. `docs/volumetric/refs/README.md`, `refs.json` (`[]`).
+- `docs/volumetric/BRIEF.md`: "Tools", appended. `docs/DECISIONS.md`: #230–#239.
+- `docs/volumetric/handoffs/T13.md`.
+
+**The A channel (the contract with T12).**
+- `A = 0.5 + offsetKm / 0.6`, clamped to 0..1, so 0.5 is the shaders' own 1.5 km and a byte spans ±0.3 km. Decode:
+  `offsetKm = (A − 0.5) · 0.6`. The neutral is byte 128, which decodes to +1 m.
+- The offset is a seeded field with 13.3-km cells, ±1 at its extreme lattice values, times the texel's amplitude:
+  cumulus ±0.25 km, cumulonimbus ±0.2 km, stratus ±0.08 km.
+- The forced cell (`cloudAtSun`) and its clear wedge are exactly 0.5: the cell through its whole radius, then a fade
+  along its own tail; the wedge wherever it clears coverage.
+- Measured on the shipped bytes, the field's autocorrelation length is 9.2–13.4 km over seeds 1–240 (#231).
+
+**The ratio metrics.** They are for comparing runs and photos, not gates. The full definitions are in BRIEF "Tools";
+these are the short forms, with the lab's numbers to calibrate an eye. All use **linear** luminance.
+
+| Metric | What it reads | A high | A-ref | B high | C high | C-ref | A-away high |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| `frameEdgeWidth` | T9's `edgeWidth` in device px, over the whole sky above the horizon | 4.25 | 3.56 | 4.64 | 4.95 | 3.83 | 5.35 |
+| `frameBodyStd` | T9's `bodyStd`, same region | 0.0722 | 0.0733 | 0.0049 | 0.0355 | 0.0370 | 0.0544 |
+| `sunRatio` | sky 4–6° from the sun over sky 30–40° from it | 1.34 | 1.37 | 4.11 | 2.42 | 2.40 | – |
+| `baseTop` | each cloud region's lowest fifth of rows over its highest; median | 0.79 | 0.88 | – | 0.42 | 0.42 | 0.65 |
+| `lumSpread` | (p95 − p5) / p99 of the cloud px | 0.94 | 0.93 | – | 0.83 | 0.83 | 0.93 |
+| `horizonCalm` | the streak metric on the 4° above the horizon | 1.65 | 2.51 | 1.36 | 9.99 | 39.9 | 1.77 |
+
+- `sunRatio`'s far ring is 30–40°, not the 85–95° the task named: no 1× frame and hardly the lab's holds 95° (#236).
+- `baseTop` and `lumSpread` need a blue sky to find the clouds, so they are null for B (#235).
+- Two things the first numbers already say. The reference's horizon is **less** calm than the live render's (C: 39.9
+  against 10.0; A: 2.51 against 1.65), so C's rows and A's slices are in the field, as M2 found. And A's `baseTop` is
+  0.79–1.00 across tiers: its cloud regions are, on the whole, no darker at the bottom than at the top.
+
+**How to verify:**
+- Gates: `pnpm typecheck && pnpm lint && pnpm test`. Then `pnpm vitest run tests/unit/vol-weather-map.test.ts
+  tests/unit/vol-lab-refs.test.ts`.
+- The `.mts` probes are outside `tsc`'s include. Write `{ "extends": "../tsconfig.json", "include": ["../next-env.d.ts",
+  "../scripts/probe/lab-*.mts"] }` to `.scratch/tsconfig.probes.json` and run `pnpm exec tsc --noEmit -p
+  .scratch/tsconfig.probes.json` (T9's recipe).
+- With a dev server: `LAB_URL=http://localhost:<port> RUN_DIR=.shots/volumetric-lab/<dir> pnpm lab:shots`. The run for
+  this task is `.shots/volumetric-lab/T13-run/`: 32 shots, 32 masked, 140 crops, `crops.png` and `crops-2.png`,
+  `pair-A.png`, `pair-{A,A-away,B,C}-gt.png`, `sheet.png`, `masked.png`, `metrics.json`.
+- The A channel on its own: `pnpm vitest run tests/unit/vol-weather-map.test.ts -t "cloud-base offset"`.
+- The photos: `pnpm lab:refs` with `docs/volumetric/refs/refs.json` filled (`REFS_DIR=<dir>` for another folder). It
+  writes `.shots/volumetric-lab/refs/metrics.json`. Without photos it says so and writes an empty file. There are none
+  to run it on yet.
+
+**Notes for the next task:**
+- **T12:** decode `(A − 0.5) · 0.6` from `textureLod(uWeather, …).a` and move the base by it. The map is LINEAR, so the
+  texel-size steps of the forced cell's pin are interpolated; the field itself is smooth at texel scale. `?debug=weather`
+  shows `.rgb`; a look at A needs T12's own view. `types.ts` still says "A unused" in the `WeatherMap` doc: it isn't.
+- **T12:** `gt=1` is sent by `lab:shots`' `-gt` states with `scale=1&reproject=0&accum=64`, at 1440×900 DPR 2 on high. The
+  probe waits 15 minutes per gt shot. It cannot tell whether the renderer read the parameter.
+- **Whoever compares with photos:** `lab-refs`' `edgeWidth` and `bodyStd` are `frames[].frameEdgeWidth` and
+  `frameBodyStd` of a lab shot, not T9's per-crop `summary[]` numbers.
+- The EXIF reader has met generated fixtures only. On the first real photo check the line `lab:refs` prints per file:
+  the scale (`→ 2338×1754 at 33.7 px/deg` for a 4032-px phone photo at 26 mm) and `fov.source` in `metrics.json`
+  (`exif`, `hFovDeg`, or null).
+- `lab:refs` reads JPEG, PNG and WebP. It cannot read HEIC; the README says how to convert.
+<!-- /T13 -->
