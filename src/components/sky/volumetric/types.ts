@@ -310,6 +310,19 @@ export const CLOUD_UNIFORMS = {
   uStarSeed: "float",
   uStarWarm: "vec3",
   uStarCool: "vec3",
+  /**
+   * T16: the sky's cosine-weighted irradiance E(n) = Σ uSkySHk · Y_k(n), 9 real L2 SH coefficients (sky-sh.ts:
+   * the gradient + glow + aureole above the horizon, convolved with the clamped cosine). Linear RGB.
+   */
+  uSkySH0: "vec3",
+  uSkySH1: "vec3",
+  uSkySH2: "vec3",
+  uSkySH3: "vec3",
+  uSkySH4: "vec3",
+  uSkySH5: "vec3",
+  uSkySH6: "vec3",
+  uSkySH7: "vec3",
+  uSkySH8: "vec3",
   // Weather
   uCoverage: "float",
   /** CLOUD_TYPE_VALUE. */
