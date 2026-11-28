@@ -684,8 +684,13 @@ function createGtPipeline(gl: WebGL2RenderingContext): VolPipeline {
       frames++;
       // One batch in flight at a time: rAF runs at 60 Hz whatever the GPU's backlog, and a growing queue is what trips
       // the watchdog. The batch's wall time from submit to its fence (≈ its GPU time) sizes the next one.
+      // A lost context draws nothing and its fences fail at once: without this the sweeps would race through and the
+      // mean would fold in blank images (B's GT did, twice).
+      if (gl.isContextLost()) throw new Error("[vol] gt: WebGL context lost");
       if (fence) {
-        if (gl.clientWaitSync(fence, 0, 0) === gl.TIMEOUT_EXPIRED) return;
+        const status = gl.clientWaitSync(fence, 0, 0);
+        if (status === gl.TIMEOUT_EXPIRED) return;
+        if (status === gl.WAIT_FAILED) throw new Error("[vol] gt: fence failed");
         gl.deleteSync(fence);
         fence = null;
         const cost = ctx.frame.nowMs - lastNow;

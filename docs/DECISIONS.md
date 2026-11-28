@@ -511,6 +511,15 @@ The detail is in `docs/volumetric/TASKS.md` (M2) and the T9, T10 and T11 hand-of
        integrated to τ 300, because the deepest octave sees τ/128 (cut at τ ≈ 9, A's bodies read far brighter than GT).
      - The short march: 3 steps, the first 50–100 m (jittered), doubling (≤ 0.7 km); BSM beyond. With no cascade (a
        light below ~3°, or outside ±60 km) 4 shape-only steps from 0.25 km instead.
+     - **Round 4: the BSM's column march switches coarse/fine like the primary march.** takram's step (len/50, ≥ 100 m)
+       finds cloud with the shape-only probe, steps back once, then integrates at 50 m (or a quarter of the coarse step
+       on a long low-sun column) until 4 empty samples; ≤ 160 iterations. With 100 m steps a dense deck (σ ~150 km⁻¹)
+       collapses T within one step, so each texel's front depth fell on its own random 100 m window and τmax counted
+       5, 6 or 7 samples across C's 0.6 km deck: texel-sized dark blotches under the overcast that GT doesn't have
+       (C-ref high-pass 5.6× GT's). Evidence: a brute light march in place of the BSM removed them (1.5×), the short
+       march without growth didn't (4.9×); a fixed 25 m BSM step and the switching version give the same result, C-ref
+       mean |ΔL| 1.96 → 1.05%, p99 8.6 → 3.6%, high-pass 0.83–1.49× GT's. 50 m inside cloud keeps it (mean ≤ 1.19%,
+       p99 ≤ 3.7%, ≤ 1.57×) for ~0.6 ms less on desktop high C; that is the shipped value.
 222. **BSM refresh: at most one cascade per frame, never on a march frame**, when the wind has moved the field more than
      half a texel or the light more than 0.1°; the lookup is shifted by the wind since that cascade's draw. A reset draws
      all three at once. Measured (A, live, `__vol.bsm`): near / mid / far **4.9 / 1.5 / 0.5 Hz at wind 15**, 15 / 5 / 2
@@ -533,6 +542,9 @@ The detail is in `docs/volumetric/TASKS.md` (M2) and the T9, T10 and T11 hand-of
      sweep gets fresh hash jitter and an R2 sub-pixel offset and is one sample of the renderer's mean
      (`CloudPipeline.fresh`). Larger tiles, or batches without the fence, lost the WebGL context (the GPU queue runs
      ahead of rAF). B's low sun forced the "128 steps" rule for long light paths and τ-adaptive primary steps.
+     A lost context or a failed fence throws (`__vol.error`): B's GT still loses its context after 3–28 sweeps ("Metal
+     command buffer execution failed", macOS, with Chrome's watchdog off), and before the guard it averaged blank
+     sweeps into a flat frame. B has no GT yet (handoff T12, Known issues).
 226. **`renderer.ts` touched in three lines for T12**: `PassContext.uniforms` (the BSM reads the key light), the
      reference mean folds a frame only when `pipeline.fresh()` (GT), and `reproject=0` doesn't invalidate a GT
      pipeline (that restarts its sweep). `types.ts`: `TIERS` gains `bsmSize` (steps 192/128/96, light steps 3),
@@ -542,9 +554,10 @@ The detail is in `docs/volumetric/TASKS.md` (M2) and the T9, T10 and T11 hand-of
      anti-aliased (sub-pixel jitter), so raw per-pixel p99 only measures edge aliasing.
 228. **cloudAtSun=edge: `SUN_CELL.edgeShift` 0.7 → 0.8.** The new march keeps the fringe the old one skipped: at 0.7
      B's disc centre read T 0.08–0.10 (needs 0.14–0.65), at 0.8 0.36–0.45 on every tier, at 0.9 0.74–0.85.
-229. **Tier GPU cost rose** (`lab:gpu`, `.shots/volumetric-lab/T12/gpu.json`): desktop high layered A / B / C
-     5.49 / 4.36 / 3.84 ms (M2 3.52 / 3.67 / 3.94), still OVER 2.5; mobile low layered 2.00 / 1.79 / 0.90 ms + compositor
-     0.7–0.8, under 3 (A at 2.84 is tight). T14 owns the temporal side (4×4 reuse).
+229. **Tier GPU cost rose** (`lab:gpu`, `.shots/volumetric-lab/T12/gpu.json`, round 4 with the base altitude; repeat
+     runs swing ±0.5 ms): desktop high layered A / B / C 4.32 / 4.36 / 3.47 ms + compositor 0.8–1.0 (M2 3.52 / 3.67 /
+     3.94), still OVER 2.5; mobile low layered 1.69 / 1.54 / 0.77 ms + compositor 0.9–1.0, under 3. T14 owns the
+     temporal side (4×4 reuse).
 
 ## Volumetric clouds lab: T13 base altitude, photo references, ground truth and masked shots (2026-11-28)
 

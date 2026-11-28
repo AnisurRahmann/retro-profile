@@ -33,6 +33,13 @@ const float BSM_PLANE_Y = 2.75;
 const int BSM_STEPS = 50;
 const float BSM_MIN_STEP = 0.1;
 const float BSM_MAX_STEP = 1.0;
+// Inside cloud the column is integrated in fine steps (Nubis switching, like the primary march): takram's coarse step
+// finds the cloud with the shape-only probe, steps back once, then BSM_FINE_STEP (or a quarter of the coarse step on a
+// long, low-sun column) until BSM_EMPTY_RUN empty samples in a row. With the coarse step alone a dense deck's front
+// depth and τmax landed on a per-texel 100 m grid: texel-sized blotches under C's deck (T12 round 4).
+const float BSM_FINE_STEP = 0.05;
+const int BSM_EMPTY_RUN = 4;
+const int BSM_ITER = 160;
 const float BSM_TAU_MAX = 300.0;
 // Below this light elevation (sin) the oblique projection degenerates: no map (lighting falls back to a march).
 const float BSM_MIN_LY = 0.05;
@@ -70,30 +77,48 @@ vec4 bsmColumn(vec2 uv, int c) {
   vec3 rd = -l;
   vec2 base = raySphere(ro, rd, VOL_EARTH_R + bsmBase());
   float len = min(base.x > 0.0 ? base.x : top.y * 2.0, VOL_MAX_MARCH);
-  float dt = clamp(len / float(BSM_STEPS), BSM_MIN_STEP, BSM_MAX_STEP);
+  float dtC = clamp(len / float(BSM_STEPS), BSM_MIN_STEP, BSM_MAX_STEP);
+  float dtF = max(BSM_FINE_STEP, 0.25 * dtC);
   float texel = 2.0 * e / uBsmSize;
   // A fixed jitter per texel: temporally stable, like takram's structured sampling.
-  float t = dt * bsmHash(vec3(uv * uBsmSize, float(c) + 0.5));
+  float t = dtC * bsmHash(vec3(uv * uBsmSize, float(c) + 0.5));
   float sigmaSum = 0.0;
   float tau = 0.0;
   float tr = 1.0;
   float wd = 0.0;
   float wSum = 0.0;
   int n = 0;
-  for (int i = 0; i < BSM_STEPS; i++) {
+  bool fine = false;
+  int empty = 0;
+  float back = 0.0;
+  for (int i = 0; i < BSM_ITER; i++) {
     if (t > len) break;
     vec3 p = ro + rd * t;
+    if (!fine) {
+      if (densityProbe(p) > 0.0) {
+        fine = true;
+        empty = 0;
+        t = max(back, t - dtC);
+        continue;
+      }
+      t += dtC;
+      continue;
+    }
     float sigma = densityAt(p, 0.0, max(texel, densityFootprint(p)));
     if (sigma > 0.0) {
       sigmaSum += sigma;
-      tau += sigma * dt;
-      tr *= exp(-sigma * dt);
+      tau += sigma * dtF;
+      tr *= exp(-sigma * dtF);
       wd += t * tr;
       wSum += tr;
       n++;
+      empty = 0;
+    } else if (++empty >= BSM_EMPTY_RUN) {
+      fine = false;
     }
     if (tau >= BSM_TAU_MAX) break;
-    t += dt;
+    t += dtF;
+    back = t;
   }
   if (n == 0) return vec4(len, 0.0, 0.0, 1.0);
   return vec4(min(wd / max(wSum, 1e-6), len), sigmaSum / float(n), tau, 1.0);

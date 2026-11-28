@@ -672,7 +672,9 @@ and C's rows (T10's LOD did not remove them).
 <!-- T12 -->
 ### T12: lighting and sampling rebuild (BSM, adaptive march, ground truth)
 
-**Status:** see `handoffs/T12.md` (branch `vol/T12-lighting-rebuild`, from `feat/volumetric-lab` at `acafdb5`).
+**Status:** done, with known misses (`handoffs/T12.md`: photo comparison pending, no photos yet; desktop high over
+budget; A's p99 at silhouettes, T14's). Branch `vol/T12-lighting-rebuild`, from `feat/volumetric-lab` at `acafdb5`,
+T13 merged.
 
 **What:** the cloud model and its sampling, replaced rather than tuned: takram's density, Beer shadow map, octaves and
 beer-powder ported (MIT, `docs/volumetric/PORT.md`, `third_party/three-geospatial/LICENSE`), an adaptive primary march
@@ -685,11 +687,12 @@ views); `lab-state.ts` (`gt`, `gtState`); `sun-cell.ts` (`edgeShift` 0.8); three
 `vol-bsm.test.ts` (new), `vol-lab-state`, `vol-output`, `vol-assembly`.
 
 **Verify:** `/lab/clouds?…&gt=1` (ground truth; minutes at 720×450, B much longer), `&debug=bsm`, `&debug=basealt`;
-`LAB_URL=… RUN_DIR=.shots/volumetric-lab/T12 pnpm lab:shots` and `pnpm lab:gpu`; GT pairs in
+`LAB_URL=… RUN_DIR=.shots/volumetric-lab/T12 pnpm lab:shots A B C A-away A-ref C-ref` and `pnpm lab:gpu`; GT pairs in
 `.shots/volumetric-lab/T12/gt/`.
 
-**Next:** T13 merge (flip `DENSITY_BASE_ALT` to 1 and check `debug=basealt`; the photo calibration), T14 (temporal reuse:
-the real-time path's remaining error is the 0.35 target and four-sample history, not the model).
+**Next:** the photo calibration once `refs.json` has photos (on `gt=1` only); T14 (temporal reuse and sub-pixel jitter:
+the real-time path's remaining error is the 0.35 target, the four-sample history and silhouette aliasing, not the
+model); M3: the shape noise's terraces (handoff, honest list #8).
 <!-- /T12 -->
 
 ---

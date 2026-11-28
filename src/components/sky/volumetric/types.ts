@@ -111,7 +111,7 @@ export type WeatherMapParams = {
   };
 };
 
-/** 128×128 RGBA8, LINEAR, REPEAT. R coverage, G type, B precipitation, A unused. */
+/** 128×128 RGBA8, LINEAR, REPEAT. R coverage, G type, B precipitation, A base altitude (T13: offsetKm = (A − 0.5) × 0.6). */
 export type WeatherMap = {
   texture: WebGLTexture;
   /**
