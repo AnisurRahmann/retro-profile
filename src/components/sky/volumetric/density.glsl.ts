@@ -1,97 +1,108 @@
 /**
- * Cloud density (owner T4): per-type height gradient, SHAPE remapped by it, DETAIL erosion, × coverage.
- * Contract: GLSL_CONTRACT.density. After the Nubis / HZD density model (Schneider 2015, 2017): the shape's
- * Perlin-Worley is remapped by its Worley fbm, multiplied by the type's height gradient, remapped by coverage, then
- * eroded by the detail fbm (wispy at the base, billowy at the top).
+ * Ported from @takram/three-clouds (MIT), packages/clouds/src/shaders/clouds.glsl, b012ad06d858fc035d88aacfd73f092f93c994e4
+ * (sampleWeather, shapeAlteringFunction, getLayerDensity, sampleMedia), re-expressed in km for this lab (T12,
+ * docs/volumetric/PORT.md). Licence: third_party/three-geospatial/LICENSE.
+ *
+ * Cloud density. Contract: GLSL_CONTRACT.density. One layer per weather-map type (stratus, cumulus, cumulonimbus):
+ * the weather map's coverage (R) is filtered by takram's coverage remap against a height-shaped threshold, the shape
+ * noise erodes it (its red channel read as inverse erosion), the detail noise erodes the edges (whippy at the base,
+ * fluffy at the top), and the layer's linear density profile scales it. T12 removed T10's edge curve
+ * (DENSITY_EDGE_POW / _CUT), the ragged base and the coverage floor: the surface now comes from the coverage filter
+ * and the shape, not from a shaping power.
  */
 export const densityGlsl = /* glsl */ `
-// One SHAPE tile spans this many km (Worley cells of ~2.5 km at its lowest frequency); one DETAIL tile, this many.
+// One SHAPE tile spans this many km (Worley cells of ~2.5 km at its lowest frequency).
 const float DENSITY_SHAPE_KM = 10.0;
-// A stratus deck samples SHAPE at this tile instead (cells of ~0.8 km): seen from below, an overcast deck is a mosaic
-// of thick cells and thinner lanes, not 10-km swells (which smear into streaks at grazing angles).
+// A stratus deck samples SHAPE at this tile instead (cells of ~0.8 km), on axes turned by ~37° and mixed with this
+// much of the 10-km field (T8), fading into the 10-km field past FAR_LO → FAR_HI km of ground distance.
 const float DENSITY_SHAPE_KM_STRATUS = 3.2;
-// The stratus cells are sampled on axes turned by ~37° and mixed with this much of the 10-km field, so neither tile's
-// period lines up into rows and spokes toward the horizon.
 const float DENSITY_STRATUS_BIG = 0.2;
-// Past LO km (ground distance) the stratus cells fade into the 10-km field, gone by HI: the fine tile repeats every
-// 3.2 km, and far away its copies line up into rows toward the horizon (T10: the mips now handle the aliasing).
 const float DENSITY_STRATUS_FAR_LO = 12.0;
 const float DENSITY_STRATUS_FAR_HI = 35.0;
-// T10: 0.6 → 0.32 km per DETAIL tile (the tile's period, inside the brief's 0.25–0.4 km; its fbm's cells are 160, 80
-// and 40 m), the lobes of fair-weather cumulus.
+// One DETAIL tile (T10: 0.32 km; its fbm's cells are 160, 80 and 40 m).
 const float DENSITY_DETAIL_KM = 0.32;
-// Extinction σt (per km) of a fully dense sample. T10: 80 → 66, a mean free path of 15 m at density 1 (the brief's
-// 15–40 m), and the density is no longer multiplied by the coverage, so a body's core reaches 1 (before: ≤ cov, an
-// MFP of 33 m at best and 50–125 m in most of A's bodies).
-const float DENSITY_SCALE = 66.0;
-// Mip LOD (T10): log2(footprint / texel), with footprint = distance × the cloud target's pixel angle, times
-// (1 / sin of the ray's elevation over the layer)^ANISO (0 = isotropic, the brief's formula).
-const float DENSITY_LOD_ANISO = 0.0;
-// As DETAIL's LOD runs from LO to HI levels (HI: the second-coarsest of the 32³ chain), its fbm fades to MEAN, the value
-// its mips converge to (T1: the Worley fbm's median), so a far cloud keeps a near one's average erosion. Fading to no
-// erosion instead (T8's fixed-km fade did) swells far clouds: B's edge cell then hid the low sun's whole disc.
+// takram: σ = density × scatteringCoefficient (1 m⁻¹ = 1000 km⁻¹), density = saturate(d × densityScale × profile).
+const float DENSITY_PER_KM = 1000.0;
+const float DENSITY_SCALE = 0.2;
+// takram's coverage remap: factor = 1 − coverage × heightScale, density = remap(mix(R, 1, WIDTH), factor,
+// factor + WIDTH). Our map's R already holds the clustering and the mean coverage (T2), so takram's global coverage is
+// LO for broken skies (R = 0 stays clear at the layer's widest, ≤ 1 − WIDTH; R = 1 is a dense core) and rises to HI
+// as the scene's coverage goes from OVERCAST_LO to OVERCAST_HI: at LO an overcast deck was broken into cells with
+// blue lanes (the remap caps at 0.67 and the shape cuts through it).
+const float DENSITY_COVERAGE = 0.4;
+const float DENSITY_COVERAGE_HI = 0.9;
+const float DENSITY_OVERCAST_LO = 0.6;
+const float DENSITY_OVERCAST_HI = 0.95;
+const float DENSITY_FILTER_WIDTH = 0.6;
+// takram's shapeAlteringBias: heightScale = 1 − (2 h^BIAS − 1)², widest at h = 0.5^(1/BIAS) (14% up), round tops.
+const float DENSITY_ALTER_BIAS = 0.35;
+// takram's density profile: expTerm 0, linearTerm 0.75, constantTerm 0.25 (denser toward the top).
+const float DENSITY_PROFILE_LINEAR = 0.75;
+const float DENSITY_PROFILE_CONST = 0.25;
+// shapeAmount and shapeDetailAmount (takram 1 and 1); a stratus deck takes half the detail so it stays continuous.
+const float DENSITY_SHAPE_AMOUNT = 1.0;
+const float DENSITY_DETAIL_AMOUNT = 1.0;
+const float DENSITY_DETAIL_AMOUNT_STRATUS = 0.5;
+// Layer depth (km) above the base for each type: stratus a thin deck, cumulus to VOL_CLOUD_TOP, Cb to VOL_CB_TOP.
+const float DENSITY_DEPTH_STRATUS = 0.6;
+// T13's base altitude: the map's A shifts each sample's base and profile by (A − 0.5) × this many km (A = 0.5 is no
+// shift; T13 encodes ±0.3 km, cumulus ±0.25, Cb ±0.2, stratus ±0.08). On since the T13 merge; 0 ignores A.
+const float DENSITY_BASE_ALT_KM = 0.6;
+#define DENSITY_BASE_ALT 1
+// Mip LOD (T10): log2(footprint / texel), footprint = distance × the display's pixel angle (T12: uViewport, so the
+// ground truth and the real-time path see the same density, whatever the cloud target's scale).
+// As DETAIL's LOD runs from LO to HI its fbm fades to MEAN, what its mips converge to (T10).
 const float DENSITY_DETAIL_MEAN = 0.45;
 const float DENSITY_DETAIL_FADE_LO = 2.0;
 const float DENSITY_DETAIL_FADE_HI = 4.0;
-// The cumulus surface (T10): the eroded density d becomes d^POW (a core of 1 stays 1), so a body's rim rises to its σt
-// within a few tens of metres and reads as a surface, not a translucent ramp (A's edge width 0.56× T8's).
-// A stratus deck keeps d (POW 1).
-const float DENSITY_EDGE_POW = 0.35;
-// Below this eroded density a cumulus is clear air before the curve (d' = ((d − CUT) / (1 − CUT))^POW): without it,
-// the curve lifts the faint fringe (0.01 → 0.36) and every cloud swells to the full extent of its field.
-const float DENSITY_EDGE_CUT = 0.04;
-// Wispy (fbm) erosion at the base → billowy (1 − fbm) at the top, over this height-fraction range.
-const float DENSITY_BILLOW_LO = 0.05;
-const float DENSITY_BILLOW_HI = 0.5;
-// How far the detail fbm eats into the shape's edges: cumulus and cumulonimbus, and a stratus deck (gentler, so an
-// overcast deck stays continuous).
-const float DENSITY_EROSION = 0.7;
-const float DENSITY_EROSION_STRATUS = 0.4;
 // The detail field drifts and boils at this rate (km/s, apparent), on top of the wind.
 const float DENSITY_DETAIL_DRIFT = 0.012;
 // Tops lean downwind: the shape is sheared by this many km per km of height.
 const float DENSITY_SHEAR = 0.35;
-// Weather-map coverage below LO makes no cloud and reaches full strength at HI: the field's thin fringes otherwise
-// leave a dust of tiny fragments between the clusters.
-const float DENSITY_COV_FLOOR_LO = 0.07;
-const float DENSITY_COV_FLOOR_HI = 0.22;
-// The height profile is offset by the shape's low fbm (± half this, in height fraction), so bases aren't a ruler-flat
-// line (they read as a slab edge-on at sunset).
-const float DENSITY_BASE_RAGGED = 0.07;
 
 // Altitude (km above the ground) of p.
 float densityAltitude(vec3 p) {
   return length(p - vec3(0.0, -VOL_EARTH_R, 0.0)) - VOL_EARTH_R;
 }
 
-// The cloud top (km) for a weather-map type: CLOUD_TOP for stratus and cumulus, rising to CB_TOP for cumulonimbus.
-float densityTop(float type) {
-  return mix(VOL_CLOUD_TOP, VOL_CB_TOP, smoothstep(0.55, 1.0, type));
-}
-
-float densityHeightFraction(float alt, float type) {
-  return clamp((alt - VOL_CLOUD_BASE) / (densityTop(type) - VOL_CLOUD_BASE), 0.0, 1.0);
+vec4 densityWeather(vec3 p) {
+  vec2 uv = p.xz / VOL_WEATHER_MAP_KM - uWeatherOffset;
+  // Level 0 explicitly: the map has no mips, and this runs in the march's non-uniform loop (no derivatives).
+  return textureLod(uWeather, uv, 0.0);
 }
 
 vec3 weatherAt(vec3 p) {
-  vec2 uv = p.xz / VOL_WEATHER_MAP_KM - uWeatherOffset;
-  // Level 0 explicitly: the map has no mips, and this runs in the march's non-uniform loop (no derivatives).
-  return textureLod(uWeather, uv, 0.0).rgb;
+  return densityWeather(p).rgb;
+}
+
+// The base's shift (km) for a weather sample (T13's A channel).
+float densityBaseOffset(vec4 w) {
+#if DENSITY_BASE_ALT
+  return (w.a - 0.5) * DENSITY_BASE_ALT_KM;
+#else
+  return 0.0;
+#endif
+}
+
+// The layer's depth (km) for a weather-map type.
+float densityDepth(float type) {
+  float cu = VOL_CLOUD_TOP - VOL_CLOUD_BASE;
+  return mix(mix(DENSITY_DEPTH_STRATUS, cu, smoothstep(0.0, 0.5, type)), VOL_CB_TOP - VOL_CLOUD_BASE, smoothstep(0.55, 1.0, type));
+}
+
+// Height fraction in the sample's own layer (can leave [0, 1] outside it).
+float densityLayerFraction(float alt, vec4 w) {
+  return (alt - VOL_CLOUD_BASE - densityBaseOffset(w)) / densityDepth(w.g);
 }
 
 float heightFraction(vec3 p) {
-  return densityHeightFraction(densityAltitude(p), weatherAt(p).g);
+  return clamp(densityLayerFraction(densityAltitude(p), densityWeather(p)), 0.0, 1.0);
 }
 
-// The type's vertical profile at height fraction h: stratus a thin flat layer, cumulus a flat base and a rounded top,
-// cumulonimbus a tall column to the top of its (taller) shell.
-float densityGradient(float h, float type) {
-  float stratus = smoothstep(0.0, 0.05, h) * (1.0 - smoothstep(0.14, 0.34, h));
-  float cumulus = smoothstep(0.0, 0.06, h) * (1.0 - smoothstep(0.32, 0.92, h));
-  float cb = smoothstep(0.0, 0.03, h) * (1.0 - smoothstep(0.86, 1.0, h));
-  float a = smoothstep(0.0, 0.5, type);
-  float b = smoothstep(0.5, 1.0, type);
-  return mix(mix(stratus, cumulus, a), cb, b);
+// takram's shapeAlteringFunction: a semicircle in h^bias, 0 at the base and the top.
+float densityAlter(float h) {
+  float x = clamp(pow(h, DENSITY_ALTER_BIAS) * 2.0 - 1.0, -1.0, 1.0);
+  return 1.0 - x * x;
 }
 
 // The mip level for a footprint (km) on a texture whose texels are texelKm apart.
@@ -99,18 +110,12 @@ float densityLod(float footKm, float texelKm) {
   return log2(max(1.0, footKm / texelKm));
 }
 
-// One pixel's footprint (km) at p: distance × the pixel angle (vertical FOV / the cloud target's height; uResolution is
-// the cloud target's in the march pass), stretched toward the horizon by DENSITY_LOD_ANISO.
+// One display pixel's footprint (km) at p.
 float densityFootprint(vec3 p) {
-  vec3 v = p - uCamPos;
-  float dist = length(v);
-  float pixel = 2.0 * atan(uTanHalfFov) / max(uResolution.y, 1.0);
-  float sinEl = abs(dot(v / max(dist, 1e-6), normalize(p - vec3(0.0, -VOL_EARTH_R, 0.0))));
-  return dist * pixel * pow(1.0 / max(sinEl, 0.02), DENSITY_LOD_ANISO);
+  float pixel = 2.0 * atan(uTanHalfFov) / max(uViewport.y, 1.0);
+  return length(p - uCamPos) * pixel;
 }
 
-// The SHAPE / DETAIL lookups (world km → texture uvw, with the wind already applied by the caller), at the LOD of the
-// footprint foot (km) plus extra levels.
 vec4 densityShape(vec3 q, float type, float groundKm, float foot, float extra) {
   vec4 big = textureLod(uShape, q / DENSITY_SHAPE_KM, densityLod(foot, DENSITY_SHAPE_KM / VOL_SHAPE_SIZE) + extra);
   float a = max(smoothstep(0.0, 0.5, type), smoothstep(DENSITY_STRATUS_FAR_LO, DENSITY_STRATUS_FAR_HI, groundKm));
@@ -121,56 +126,80 @@ vec4 densityShape(vec3 q, float type, float groundKm, float foot, float extra) {
   return mix(cells, big, a);
 }
 
-vec3 densityDetail(vec3 q, float lod) {
-  return textureLod(uDetail, q / DENSITY_DETAIL_KM, lod).rgb;
+// The weather density (takram sampleWeather) at altitude alt: 0 outside the layer.
+float densityCoverage(float alt, vec4 w, out float h) {
+  h = densityLayerFraction(alt, w);
+  if (h <= 0.0 || h >= 1.0) return 0.0;
+  // A cumulonimbus spreads into an anvil near its top: the semicircle is held open and the coverage raised.
+  float anvil = smoothstep(0.75, 1.0, w.g) * smoothstep(0.62, 0.85, h);
+  float hs = mix(densityAlter(h), 1.0, anvil);
+  float local = mix(w.r, max(w.r, 0.85), anvil);
+  float coverage = mix(DENSITY_COVERAGE, DENSITY_COVERAGE_HI, smoothstep(DENSITY_OVERCAST_LO, DENSITY_OVERCAST_HI, uCoverage));
+  float factor = 1.0 - coverage * hs;
+  return clamp(remap(mix(local, 1.0, DENSITY_FILTER_WIDTH), factor, factor + DENSITY_FILTER_WIDTH, 0.0, 1.0), 0.0, 1.0);
 }
 
-// lod: 0 full detail, 1 shape only; above 1, shape only at (lod − 1) extra mip levels (the light march's last step).
-// On top of it, the footprint's LOD fades the detail to its mean (T10; it replaces the march's fixed-km fade).
-float cloudDensity(vec3 p, float lod) {
-  float alt = densityAltitude(p);
-  if (alt < VOL_CLOUD_BASE || alt > VOL_CB_TOP) return 0.0;
-  vec3 w = weatherAt(p);
-  float h = densityHeightFraction(alt, w.g);
-  if (alt > densityTop(w.g)) return 0.0;
-
-  // Coverage; a cumulonimbus spreads into an anvil near its top (coverage raised toward 1 there).
-  float anvil = smoothstep(0.75, 1.0, w.g) * smoothstep(0.62, 0.85, h);
-  float floorW = smoothstep(DENSITY_COV_FLOOR_LO, DENSITY_COV_FLOOR_HI, w.r);
-  float cov = pow(w.r, mix(1.0, 0.25, anvil)) * floorW;
-  if (cov < 0.01) return 0.0;
-
-  // The field moves with the weather map (uv = xz / K − offset, so world features move by +offset·K), and the
-  // tops lean downwind.
+// The wind-advected, sheared sample point for the noise.
+vec3 densityAdvect(vec3 p, float alt) {
   vec2 wind = uWeatherOffset * VOL_WEATHER_MAP_KM;
   vec2 windDir = length(uWindVel) > 1e-8 ? normalize(uWindVel) : vec2(0.0);
-  vec3 q = vec3(p.x - wind.x, alt, p.z - wind.y) - vec3(windDir.x, 0.0, windDir.y) * (alt - VOL_CLOUD_BASE) * DENSITY_SHEAR;
+  return vec3(p.x - wind.x, alt, p.z - wind.y) - vec3(windDir.x, 0.0, windDir.y) * (alt - VOL_CLOUD_BASE) * DENSITY_SHEAR;
+}
 
-  float foot = densityFootprint(p);
+// Density with an explicit footprint (km): lod 0 full detail, lod ≥ 1 shape only (the detail at its mean) read
+// (lod − 1) mip levels coarser. bsm.glsl.ts passes its texel as the footprint.
+float densityAt(vec3 p, float lod, float foot) {
+  float alt = densityAltitude(p);
+  if (alt < VOL_CLOUD_BASE - 0.5 * DENSITY_BASE_ALT_KM || alt > VOL_CB_TOP + 0.5 * DENSITY_BASE_ALT_KM) return 0.0;
+  vec4 w = densityWeather(p);
+  float h;
+  float d = densityCoverage(alt, w, h);
+  if (d <= 0.0) return 0.0;
+
+  vec3 q = densityAdvect(p, alt);
   vec4 s = densityShape(q, w.g, length(p.xz), foot, max(lod - 1.0, 0.0));
+  // takram's shape channel: the Perlin-Worley remapped by its Worley fbm (our R and GBA), read as inverse erosion.
   float lowFbm = s.g * 0.625 + s.b * 0.25 + s.a * 0.125;
-  float base = remap(s.r, -(1.0 - lowFbm), 1.0, 0.0, 1.0);
-  base *= densityGradient(clamp(h + (lowFbm - 0.5) * DENSITY_BASE_RAGGED, 0.0, 1.0), w.g);
-  // Coverage remap: only the shape's peaks above (1 − cov) survive, so a sparse sky is small rounded cells.
-  // T10: × the coverage floor only (it was × cov), so a body's core reaches 1 and DENSITY_SCALE is its σt.
-  base = clamp(remap(base, 1.0 - cov, 1.0, 0.0, 1.0), 0.0, 1.0) * floorW;
-  if (base <= 0.0) return 0.0;
+  float shape = clamp(remap(s.r, lowFbm - 1.0, 1.0, 0.0, 1.0), 0.0, 1.0);
+  d = clamp(remap(d, (1.0 - shape) * DENSITY_SHAPE_AMOUNT, 1.0, 0.0, 1.0), 0.0, 1.0);
+  if (d <= 0.0) return 0.0;
 
   float lodDetail = densityLod(foot, DENSITY_DETAIL_KM / VOL_DETAIL_SIZE);
-  float fade = max(min(lod, 1.0), smoothstep(DENSITY_DETAIL_FADE_LO, DENSITY_DETAIL_FADE_HI, lodDetail));
-  float hiFbm = DENSITY_DETAIL_MEAN;
+  float fade = max(step(1.0, lod), smoothstep(DENSITY_DETAIL_FADE_LO, DENSITY_DETAIL_FADE_HI, lodDetail));
+  float detail = DENSITY_DETAIL_MEAN;
   if (fade < 1.0) {
+    vec2 windDir = length(uWindVel) > 1e-8 ? normalize(uWindVel) : vec2(0.0);
     vec3 drift = vec3(windDir.x, 0.4, windDir.y) * uTime * DENSITY_DETAIL_DRIFT;
-    vec3 dn = densityDetail(q - drift, lodDetail);
-    hiFbm = mix(dn.r * 0.625 + dn.g * 0.25 + dn.b * 0.125, DENSITY_DETAIL_MEAN, fade);
+    vec3 dn = textureLod(uDetail, (q - drift) / DENSITY_DETAIL_KM, lodDetail).rgb;
+    detail = mix(dn.r * 0.625 + dn.g * 0.25 + dn.b * 0.125, DENSITY_DETAIL_MEAN, fade);
   }
-  // Wispy (the fbm) at the base, billowy (1 − fbm) toward the top, inside the standard erosion remap.
-  float erode = mix(hiFbm, 1.0 - hiFbm, smoothstep(DENSITY_BILLOW_LO, DENSITY_BILLOW_HI, h));
-  float amount = mix(DENSITY_EROSION_STRATUS, DENSITY_EROSION, smoothstep(0.1, 0.5, w.g));
-  float d = clamp(remap(base, erode * amount, 1.0, 0.0, 1.0), 0.0, 1.0);
-  float cu = smoothstep(0.1, 0.5, w.g);
-  d = pow(clamp((d - DENSITY_EDGE_CUT * cu) / (1.0 - DENSITY_EDGE_CUT * cu), 0.0, 1.0), mix(1.0, DENSITY_EDGE_POW, cu));
+  // Whippy at the bottom (detail⁶), fluffy at the top (1 − detail), takram's 0.2 → 0.4 height band.
+  float modifier = mix(pow(detail, 6.0), 1.0 - detail, clamp((h - 0.2) / 0.2, 0.0, 1.0));
+  modifier *= mix(DENSITY_DETAIL_AMOUNT_STRATUS, DENSITY_DETAIL_AMOUNT, smoothstep(0.1, 0.5, w.g));
+  d = clamp(remap(d * 2.0, modifier * 0.5, 1.0, 0.0, 1.0), 0.0, 1.0);
+
+  float profile = DENSITY_PROFILE_LINEAR * h + DENSITY_PROFILE_CONST;
   // Rain clouds are denser (the precipitation hook; lighting darkens their bases).
-  return d * DENSITY_SCALE * (1.0 + w.b);
+  return clamp(d * DENSITY_SCALE * profile, 0.0, 1.0) * DENSITY_PER_KM * (1.0 + w.b);
+}
+
+float cloudDensity(vec3 p, float lod) {
+  return densityAt(p, lod, densityFootprint(p));
+}
+
+// An upper bound of cloudDensity's support for the empty-space probe (march's coarse steps, the GT's 100-m steps):
+// weather and shape only, the detail's erosion at its weakest. Zero here means zero at every lod; negative means the
+// weather itself is empty here (outside the layer or its coverage), where the march may take takram's long steps.
+float densityProbe(vec3 p) {
+  float alt = densityAltitude(p);
+  if (alt < VOL_CLOUD_BASE - 0.5 * DENSITY_BASE_ALT_KM || alt > VOL_CB_TOP + 0.5 * DENSITY_BASE_ALT_KM) return -1.0;
+  vec4 w = densityWeather(p);
+  float h;
+  float d = densityCoverage(alt, w, h);
+  if (d <= 0.0) return -1.0;
+  vec4 s = densityShape(densityAdvect(p, alt), w.g, length(p.xz), densityFootprint(p), 0.0);
+  float lowFbm = s.g * 0.625 + s.b * 0.25 + s.a * 0.125;
+  float shape = clamp(remap(s.r, lowFbm - 1.0, 1.0, 0.0, 1.0), 0.0, 1.0);
+  return clamp(remap(d, (1.0 - shape) * DENSITY_SHAPE_AMOUNT, 1.0, 0.0, 1.0), 0.0, 1.0);
 }
 `;

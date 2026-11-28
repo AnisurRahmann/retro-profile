@@ -669,6 +669,32 @@ staircase); A's preset with the sun covered; the cloud-at-sun spec (DECISIONS #2
 and C's rows (T10's LOD did not remove them).
 <!-- /M2 -->
 
+<!-- T12 -->
+### T12: lighting and sampling rebuild (BSM, adaptive march, ground truth)
+
+**Status:** done, with known misses (`handoffs/T12.md`: photo comparison pending, no photos yet; desktop high over
+budget; A's p99 at silhouettes, T14's). Branch `vol/T12-lighting-rebuild`, from `feat/volumetric-lab` at `acafdb5`,
+T13 merged.
+
+**What:** the cloud model and its sampling, replaced rather than tuned: takram's density, Beer shadow map, octaves and
+beer-powder ported (MIT, `docs/volumetric/PORT.md`, `third_party/three-geospatial/LICENSE`), an adaptive primary march
+with Nubis switching, and `gt=1`, a tiled brute-force ground truth of the same model. DECISIONS #217–#229.
+
+**Files:** `density`, `bsm` (new), `lighting`, `march` `.glsl.ts`; `assemble.ts` (`GT_MARKER`, `VOL_BSM_SIZE`);
+`targets.ts` (the BSM pass and atlas, `createGtPipeline`, `outputFor` with `gt`); `types.ts` (`TIERS`, `LabState.gt`,
+`PipelineOutput.gt`, `CloudPipeline.fresh`, `PassContext.uniforms`, `VolDebug.bsm/gt`, the `bsm` module, two debug
+views); `lab-state.ts` (`gt`, `gtState`); `sun-cell.ts` (`edgeShift` 0.8); three lines of `renderer.ts` (#226); tests
+`vol-bsm.test.ts` (new), `vol-lab-state`, `vol-output`, `vol-assembly`.
+
+**Verify:** `/lab/clouds?…&gt=1` (ground truth; minutes at 720×450, B much longer), `&debug=bsm`, `&debug=basealt`;
+`LAB_URL=… RUN_DIR=.shots/volumetric-lab/T12 pnpm lab:shots A B C A-away A-ref C-ref` and `pnpm lab:gpu`; GT pairs in
+`.shots/volumetric-lab/T12/gt/`.
+
+**Next:** the photo calibration once `refs.json` has photos (on `gt=1` only); T14 (temporal reuse and sub-pixel jitter:
+the real-time path's remaining error is the 0.35 target, the four-sample history and silhouette aliasing, not the
+model); M3: the shape noise's terraces (handoff, honest list #8).
+<!-- /T12 -->
+
 ---
 
 <!-- T13 -->
@@ -750,3 +776,24 @@ these are the short forms, with the lab's numbers to calibrate an eye. All use *
   (`exif`, `hFovDeg`, or null).
 - `lab:refs` reads JPEG, PNG and WebP. It cannot read HEIC; the README says how to convert.
 <!-- /T13 -->
+
+### T14: 4×4 temporal reuse, tier configs, the budget decision
+<!-- T14 -->
+**Status:** done, budget missed (`handoffs/T14.md`). Branch `vol/T14-temporal`, stacked on `vol/T12-lighting-rebuild`
+(`c8b8d6a`). DECISIONS #240–#249.
+
+- Every tier now marches one pixel per 4×4 block per march (`TIERS[tier].pattern`, 2 still selectable) at 15 Hz
+  (`marchHz`), each march and its resolve spread over the frames until the next one (row strips, one time snapshot),
+  scales unchanged (0.35 / 0.3 / 0.25).
+- `lab:gpu`, layered, with the compositor: desktop high A / B / C 4.90 / 5.29 / 3.21 ms (over 2.5, and over the 4.0
+  ceiling on A and B; T12 5.2 / 5.2 / 4.5); mobile low 2.80 / 2.70 / 1.75 (under 3). Desktop high can't get under 4.0
+  within the visual limits; ~2.8 ms of its frame is compositor, shadow-map cascades, background and composite.
+- Slowest frames: the shadow-map cascade and background refresh frames (desktop high to 17 ms); the strips 3.3–3.5 ms.
+- Against T12's GT, A's p99 fails in every configuration including scale 1: the real-time model's floor (M3), not
+  aliasing. Sub-pixel jitter and the brief's variance clip are built, measured worse, and off.
+- T9's lattice on A-high: 0.0075 (target 0.0070). Edge width 4.4 CSS px (2×2 3.7). 4×4 ghosts more than 2×2 at wind
+  60 (crop mean 2.36 against 1.78%).
+
+**Next:** M-review: the budget decision (accept, desktop on medium, or cut the fixed costs: cascade and background
+draws split over frames), fold T14's TEMP URL overrides into LabState; M3: A's p99 floor and the terraces.
+<!-- /T14 -->

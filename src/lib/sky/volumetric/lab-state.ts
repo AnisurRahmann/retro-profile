@@ -6,6 +6,9 @@
  *
  * The review params: scale, reproject, accum and out (T9), and T11's output switches sout, hold, lift and clampviz
  * (M2). Their defaults are in LAB_DEFAULTS like every other field's.
+ *
+ * gt (T12): the ground truth. gt=1 forces scale 1, reproject 0, the single output and accum ≥ GT_MIN_ACCUM (gtState),
+ * both when parsing and for any state the renderer is given.
  */
 import {
   CLOUD_TYPES,
@@ -63,12 +66,19 @@ const validTime = (v: string): boolean => {
   return h <= 23 && mi <= 59;
 };
 
+/** The fewest frames a ground-truth mean averages (T12). */
+export const GT_MIN_ACCUM = 64;
+
+/** gt=1 → scale 1, reproject 0, the single output, accum ≥ GT_MIN_ACCUM. Other states are returned as they are. */
+export const gtState = (s: LabState): LabState =>
+  s.gt === 1 ? { ...s, scale: 1, reproject: 0, out: "single", accum: Math.max(s.accum, GT_MIN_ACCUM) } : s;
+
 export const parseLabState: ParseLabState = (search) => {
   const q = new URLSearchParams(search);
   const d = LAB_DEFAULTS;
   const date = q.get("date") ?? "";
   const t = q.get("t") ?? "";
-  return {
+  return gtState({
     date: validDate(date) ? date : d.date,
     t: validTime(t) ? t : d.t,
     cov: clamped(q.get("cov"), 0, 1, d.cov),
@@ -93,7 +103,8 @@ export const parseLabState: ParseLabState = (search) => {
     hold: bit(q.get("hold"), d.hold),
     lift: bit(q.get("lift"), d.lift),
     clampviz: bit(q.get("clampviz"), d.clampviz),
-  };
+    gt: bit(q.get("gt"), d.gt),
+  });
 };
 
 export const serialiseLabState: SerialiseLabState = (s) => {
@@ -121,6 +132,7 @@ export const serialiseLabState: SerialiseLabState = (s) => {
   q.set("hold", String(s.hold));
   q.set("lift", String(s.lift));
   q.set("clampviz", String(s.clampviz));
+  q.set("gt", String(s.gt));
   return q.toString();
 };
 

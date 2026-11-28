@@ -1,6 +1,6 @@
 /** T7: quality tiers, the automatic step-down, and the pipeline's pure scheduling helpers (docs/volumetric/BRIEF.md §5). */
 import { describe, expect, it } from "vitest";
-import { BAYER_2X2, cloudTargetSize, createMarchClock, HISTORY_ALPHA, historyAlpha, MARCH_HZ } from "@/components/sky/volumetric/targets";
+import { BAYER_2X2, BAYER_4X4, cloudTargetSize, createMarchClock, HISTORY_ALPHA, historyAlpha, MARCH_HZ, marchJitter, patternOffset } from "@/components/sky/volumetric/targets";
 import { createTierGovernor, lowerTier, median, resolveTier, STEP_DOWN_MS, STEP_DOWN_WINDOW_MS } from "@/components/sky/volumetric/tiers";
 import { TIERS } from "@/components/sky/volumetric/types";
 
@@ -102,6 +102,44 @@ describe("pipeline scheduling (targets.ts)", () => {
     expect(clock.due(5016)).toBe(false);
   });
   it("history α is a running mean after a reset, then 0.25", () => {
-    expect([0, 3, 4, 7, 8, 12, 100].map(historyAlpha)).toEqual([1, 1, 0.5, 0.5, 1 / 3, HISTORY_ALPHA, HISTORY_ALPHA]);
+    expect([0, 3, 4, 7, 8, 12, 100].map((n) => historyAlpha(n))).toEqual([1, 1, 0.5, 0.5, 1 / 3, HISTORY_ALPHA, HISTORY_ALPHA]);
+  });
+});
+
+describe("T14: the 4×4 pattern", () => {
+  it("the 4×4 Bayer order visits each pixel of a block once per 16 marches, a 2×2 lattice every 4", () => {
+    expect(new Set(BAYER_4X4.map(([x, y]) => `${x},${y}`)).size).toBe(16);
+    expect(BAYER_4X4.slice(0, 4).map(([x, y]) => [x % 2, y % 2])).toEqual([
+      [0, 0],
+      [0, 0],
+      [0, 0],
+      [0, 0],
+    ]);
+    for (const p of [2, 4] as const) expect(new Set(Array.from({ length: p * p }, (_, k) => patternOffset(p, k + 5).join())).size).toBe(p * p);
+  });
+  it("the cloud target is a multiple of the block", () => {
+    const [w, h] = cloudTargetSize(3840, 2160, 0.35, 4);
+    expect([w % 4, h % 4]).toEqual([0, 0]);
+    expect(w - 3840 * 0.35).toBeLessThan(4);
+    expect(cloudTargetSize(1, 1, 0.25, 4)).toEqual([4, 4]);
+  });
+  it("the running mean after a reset counts cycles of the pattern's area", () => {
+    expect([0, 15, 16, 32, 1000].map((n) => historyAlpha(n, 16, 0.5))).toEqual([1, 1, 0.5, 0.5, 0.5]);
+  });
+  it("the sub-pixel jitter: none on a reset cycle, then inside the pixel and spread over it", () => {
+    expect(marchJitter(0)).toEqual([0, 0]);
+    const js = Array.from({ length: 64 }, (_, k) => marchJitter(k + 1));
+    for (const [x, y] of js) {
+      expect(Math.abs(x)).toBeLessThan(0.5);
+      expect(Math.abs(y)).toBeLessThan(0.5);
+    }
+    const quads = new Set(js.slice(0, 16).map(([x, y]) => `${x < 0}${y < 0}`));
+    expect(quads.size).toBe(4);
+  });
+  it("every tier names a pattern and a cadence", () => {
+    for (const t of Object.values(TIERS)) {
+      expect([2, 4]).toContain(t.pattern);
+      expect(t.marchHz).toBeGreaterThan(0);
+    }
   });
 });

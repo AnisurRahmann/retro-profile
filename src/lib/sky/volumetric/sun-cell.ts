@@ -25,8 +25,11 @@ export const SUN_CELL = {
   maxRadiusKm: 8,
   /** "edge": the cell's radius (km): one cumulus. */
   edgeRadiusKm: 3.2,
-  /** "edge": the centre's sideways shift, in cell radii. */
-  edgeShift: 0.7,
+  /**
+   * "edge": the centre's sideways shift, in cell radii. T12: 0.7 → 0.8 (T12's march keeps the thin fringe the old one
+   * skipped, so at 0.7 the disc's centre read T 0.08–0.10; 0.8 reads 0.36–0.45 on every tier, 0.9 leaves it clear).
+   */
+  edgeShift: 0.8,
   /** "edge": the clear wedge's half-width = minKm + tan(halfAngle) · ground distance. */
   clearMinKm: 0.8,
   clearHalfAngleDeg: 3,

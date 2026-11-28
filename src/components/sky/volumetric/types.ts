@@ -10,12 +10,20 @@ export type QualityTier = "high" | "medium" | "low";
 export const QUALITY_TIERS: readonly QualityTier[] = ["high", "medium", "low"];
 
 export type TierConstants = {
-  /** Primary march steps between the shell intersections. */
+  /** Primary march: the iteration cap (T12: adaptive steps, coarse in empty air and fine in cloud). */
   steps: number;
-  /** Light-march steps toward the sun (or moon). */
+  /** Light-march steps toward the sun (or moon) before the Beer shadow map takes over (T12). */
   lightSteps: number;
+  /** Beer shadow map: texels per side of each of its three cascades (T12). */
+  bsmSize: 512 | 256;
   /** Cloud render target size as a fraction of the drawing buffer (CSS px × DPR). */
   scale: number;
+  /**
+   * T14, the temporal reuse: each march draws one pixel of every pattern × pattern block of the cloud target (Bayer
+   * order, a pattern² march cycle), at most marchHz times a second (60: every frame of a 60 Hz display).
+   */
+  pattern: 2 | 4;
+  marchHz: number;
   /** SHAPE noise edge length (texels). */
   shapeSize: 64 | 128;
   /** DETAIL noise edge length (texels). */
@@ -23,9 +31,9 @@ export type TierConstants = {
 };
 
 export const TIERS: Record<QualityTier, TierConstants> = {
-  high: { steps: 64, lightSteps: 6, scale: 0.35, shapeSize: 128, detailSize: 32 },
-  medium: { steps: 40, lightSteps: 6, scale: 0.3, shapeSize: 64, detailSize: 32 },
-  low: { steps: 24, lightSteps: 6, scale: 0.25, shapeSize: 64, detailSize: 32 },
+  high: { steps: 192, lightSteps: 3, bsmSize: 512, scale: 0.35, pattern: 4, marchHz: 15, shapeSize: 128, detailSize: 32 },
+  medium: { steps: 128, lightSteps: 3, bsmSize: 256, scale: 0.3, pattern: 4, marchHz: 15, shapeSize: 64, detailSize: 32 },
+  low: { steps: 96, lightSteps: 3, bsmSize: 256, scale: 0.25, pattern: 4, marchHz: 15, shapeSize: 64, detailSize: 32 },
 };
 
 /** Frame-time targets (ms of GPU per frame) the lab must meet (T7 measures them with pnpm lab:gpu). */
@@ -109,7 +117,7 @@ export type WeatherMapParams = {
   };
 };
 
-/** 128×128 RGBA8, LINEAR, REPEAT. R coverage, G type, B precipitation, A unused. */
+/** 128×128 RGBA8, LINEAR, REPEAT. R coverage, G type, B precipitation, A base altitude (T13: offsetKm = (A − 0.5) × 0.6). */
 export type WeatherMap = {
   texture: WebGLTexture;
   /**
@@ -190,6 +198,11 @@ export type LabState = {
   lift: 0 | 1;
   /** layered: 1 paints where the C ≤ A clamp would bind (a diagnostic). */
   clampviz: 0 | 1;
+  /**
+   * 1: the ground truth (T12): brute-force sampling of the same model (VOL_GT), drawn in tiles. Parsing it forces
+   * scale 1, reproject 0, the single output and accum ≥ 64.
+   */
+  gt: 0 | 1;
 };
 export type LabOutput = "single" | "layered";
 export type ParseLabState = (search: string) => LabState;
@@ -220,6 +233,7 @@ export const LAB_DEFAULTS: LabState = {
   hold: 0,
   lift: 1,
   clampviz: 0,
+  gt: 0,
 };
 export const LAB_PRESETS: Record<"A" | "B" | "C", Partial<LabState>> = {
   A: { t: "11:00", type: "cumulus", cov: 0.38, wind: 15, from: 270 },
@@ -322,7 +336,7 @@ export type CloudUniforms = { [K in ValueUniform]: JsValue<(typeof CLOUD_UNIFORM
 export const TEXTURE_UNITS = { uShape: 0, uDetail: 1, uBlue: 2, uWeather: 3 } as const;
 
 /** ?debug=<name> values handled inside the shaders (uDebug = index + 1). JS views use registerDebugView instead. */
-export const SHADER_DEBUG_VIEWS = ["weather", "density", "transmittance", "light", "depth"] as const;
+export const SHADER_DEBUG_VIEWS = ["weather", "density", "transmittance", "light", "depth", "bsm", "basealt"] as const;
 
 // ─── GLSL modules ─────────────────────────────────────────────────────────────────────────────────────────────────
 
@@ -332,8 +346,9 @@ export const SHADER_DEBUG_VIEWS = ["weather", "density", "transmittance", "light
  * declaration) → common → background → density → lighting → march → reproject → the pass's main. A module may call
  * functions of modules before it, plus its own; helpers it adds must be prefixed with the module name
  * (e.g. densityRemap) so nothing collides. No module writes `uniform` for a CLOUD_UNIFORMS name.
+ * T12 adds `bsm` (the Beer shadow map) between density and lighting.
  */
-export const GLSL_MODULES = ["common", "background", "density", "lighting", "march", "reproject"] as const;
+export const GLSL_MODULES = ["common", "background", "density", "bsm", "lighting", "march", "reproject"] as const;
 export type GlslModuleName = (typeof GLSL_MODULES)[number];
 
 export const GLSL_CONTRACT: Record<GlslModuleName, { owner: string; file: string; functions: string[] }> = {
@@ -373,6 +388,20 @@ export const GLSL_CONTRACT: Record<GlslModuleName, { owner: string; file: string
       "float heightFraction(vec3 p)",
       // The weather map at p: (coverage, type, precipitation).
       "vec3 weatherAt(vec3 p)",
+    ],
+  },
+  bsm: {
+    owner: "T12",
+    file: "src/components/sky/volumetric/bsm.glsl.ts",
+    functions: [
+      // The key light: the sun by day, the moon at night (moon = 1 when it's the moon).
+      "vec3 bsmKeyLight(out float moon)",
+      // The shadow map's texel for cascade c at uv: (front depth km, mean extinction km⁻¹, max optical depth, 1).
+      "vec4 bsmColumn(vec2 uv, int c)",
+      // Optical depth toward the key light from p beyond the first `offset` km; < 0 where no cascade covers p.
+      "float bsmOpticalDepth(vec3 p, float offset)",
+      // A uniform value in [0, 1) for a point (Hoskins, "Hash without Sine", MIT).
+      "float bsmHash(vec3 p)",
     ],
   },
   lighting: {
@@ -435,6 +464,8 @@ export type PassContext = {
   apply(p: WebGLProgram, overrides?: Partial<CloudUniforms>): void;
   /** Draws the full-screen triangle into the bound framebuffer (set the viewport yourself). */
   fullscreen(): void;
+  /** This frame's uniform values (T12: the shadow map's refresh reads the key light). */
+  uniforms?: CloudUniforms;
 };
 
 export type CloudPipeline = {
@@ -443,6 +474,11 @@ export type CloudPipeline = {
   resize(width: number, height: number): void;
   /** The scene changed (setState): drop the reprojection history and refill the background caches (T7, T11). */
   invalidate(): void;
+  /**
+   * T12 (gt): whether this frame's canvas holds a new complete image for a reference mean to fold. Absent = every
+   * frame does. The ground truth is drawn in tiles over many frames, so only the frame that finishes one does.
+   */
+  fresh?(): boolean;
   dispose(): void;
 };
 /** How the pipeline presents (T11) and at what scale it marches (T10's review scale). targets.ts outputFor(state). */
@@ -458,6 +494,8 @@ export type PipelineOutput = {
   clampViz: boolean;
   /** T7's option 1: draw the clouds only on march frames (and resets, background refreshes). */
   hold: boolean;
+  /** T12: the ground truth (VOL_GT, tiled, every pixel at scale 1). */
+  gt: boolean;
 };
 /** out=layered: the background canvas, drawn when asked on its own context; the browser keeps showing it between. */
 export type BackgroundLayer = {
@@ -544,6 +582,22 @@ export type VolDebug = {
   /** out=layered: the background context's amortised GPU ms per frame, and its last measured draws (ms). */
   bgGpuMs: number | null;
   bgDrawMs: number[];
+  /** T12: Beer-shadow-map draws per cascade since the pipeline started, and the seconds it has run. */
+  bsm?: { draws: number[]; seconds: number };
+  /** T12, gt=1: completed sweeps, the last sweep's wall time (ms), frames per sweep and tiles per frame. */
+  gt?: { sweeps: number; sweepMs: number; frames: number; tilesPerFrame: number; tile: number; progress?: number };
+  /**
+   * T14: GPU ms per frame by what the frame drew besides its composite (the pipeline's tag: "march", "march+bsm",
+   * "bsm", "bg", "reset", "" …) over the last 600 measured frames: frames, mean, max. Shares and the 8 ms cap.
+   */
+  passes?: Record<string, { n: number; ms: number; max: number }>;
+  /** T14: the slowest measured frame of those, resets excluded. */
+  gpuFrameMaxMs?: number;
+  /**
+   * T14, the lab's measurement hook: freeze the clock without dropping the history, pause drawing (the canvas keeps
+   * its last frame), move the clock and the field by `seek` s, restart the history, or restart `passes`.
+   */
+  control?: (c: { freeze?: boolean; pause?: boolean; seek?: number; invalidate?: boolean; resetStats?: boolean }) => void;
 };
 
 declare global {
