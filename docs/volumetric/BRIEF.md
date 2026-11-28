@@ -353,8 +353,8 @@ Plus the GPU targets in §5.
 
 ## 9. Workflow (every session is unattended)
 
-1. **Setup.** The conductor prepares your worktree on the branch `vol/<id>-<name>` (from `feat/volumetric-lab`) and
-   a dev server at `http://localhost:$VOL_PORT`. If you run a session by hand, create the branch yourself and start a
+1. **Setup.** The conductor prepares your worktree on the branch `vol/<id>-<name>` (from `feat/weather-v6`, the
+   integration branch, PR #8; it merges back into it) and a dev server at `http://localhost:$VOL_PORT`. If you run a session by hand, create the branch yourself and start a
    dev server: `WEATHER_MOCK=1 CHAT_MOCK=1 NEXT_DIST_DIR=.next-dev pnpm dev -p 3005`, checking the port first.
 2. **Read** `CLAUDE.md`, this brief, `TASKS.md`, `plan.json`, and your dependencies' hand-offs.
 3. **One task per session.** Implement only the files your task owns.
