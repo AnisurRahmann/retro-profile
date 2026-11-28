@@ -691,3 +691,35 @@ in the number range the conductor reserved for it (#230–#239).
      every pixel marched (32.5% max, 14.9% crop mean): the real-time model's floor at outlines and backlit wisps (T12's
      files, recorded for M3), not reconstruction, resolution or aliasing; at 0.35 the pipeline adds mean 1.31 → 1.96%,
      p99 14.9 → 20.8% (2×2: 1.63, 17.3). T9's lattice reads 0.0075 on A-high moving (target 0.0070; 2×2 0.0096).
+250. **M3: `lab:shots` fixes.** (1) A live shot waits `LIVE_SETTLE_MS` 3 s after ready (~3 whole 4×4 cycles at 15 Hz;
+     T14 Request 5), and A-drift's two frames stay 10 s apart. (2) A reference whose mean doesn't arrive in time is
+     shot as a partial mean labelled "NOT a converged reference" instead of throwing: the first M3 run lost every
+     sheet and `metrics.json` when A-gt timed out at 15 min. (3) The four `-gt` states run only when named (T12
+     Request 3): at DPR 2 a ground truth takes ~4× T12's DPR 1 hours (A ~7 h), and B's never finishes.
+251. **M3 accepts three edits outside their task's ownership.** T12's three `renderer.ts` lines (#226: fold whole GT
+     sweeps, tell the BSM the key light); T14's `scripts/probe/lab-gpu.mts` (frame-kind column, `frameMaxMs`, stats reset
+     after warm-up) and the `VolDebug` fields `passes`, `gpuFrameMaxMs`, `control` (with `debug.control` in
+     `renderer.ts`). Each is the smallest change that makes the task measurable, and each is logged in its hand-off.
+252. **Approximation error is measured against T12's ground truths, per tier (M3).** The density, lighting, march and BSM
+     modules are byte-identical between T12's commit and M3, so T12's DPR 1 GTs (A, A-away, C; 1440×900, 64 sweeps)
+     still define the target. Each tier's frozen pipeline is captured at 1440×900 DPR 1, single output, and compared
+     with `cmp.mts` (T12 #227: Rec.709 luma, 4×4 box, crops g0–g5 + band). On medium and low the error against high's GT
+     is not an approximation error: those tiers' 64³ SHAPE noise draws a different cumulus field (other outlines, the
+     gap between A's two main clouds closes), so A reads 4.8% mean and ~48% p99 for reasons that have nothing to do
+     with sampling. C (its own stratus tile) is unaffected. A per-tier GT, or one SHAPE size for every tier, is needed
+     before the medium/low numbers mean anything.
+253. **BRIEF §5 is the T12/T14 renderer (M3).** The old 64/40/24 steps, the 6-step light march, T4's height gradients and
+     erosion, and the 2×2 checkerboard spec are gone; in their place: the adaptive march (192/128/96 caps), takram's
+     density, the Beer shadow map, the 3-step light march + BSM lighting, the ground truth, 4×4 reuse at 15 Hz spread
+     over frames, the tier table, the budget with "no frame over 8 ms". §2's "never port code" is amended by the one
+     sanctioned MIT port (#217), with the licence and the "Ported from" header rule.
+254. **Final configuration per tier: T14's** (4×4 Bayer, 15 Hz spread, scale 0.35 / 0.3 / 0.25, steps 192 / 128 / 96,
+     BSM 512² / 256² / 256²). M3's `lab:gpu` (`.shots/volumetric-lab/M3/gpu.json`, layered, sum + comp): desktop high
+     4.78 / 4.97 / 4.04 ms (A / B / C), over the 2.5 target and at or over the 4.0 ceiling on all three; its slowest
+     frames are 13.9–18.3 ms (shadow-map and background frames, T14 #246). Mobile low 2.84 / 2.65 / 1.74 ms, under 3,
+     slowest frame 5.1 ms. The desktop budget stays the owner's decision (T14 #249).
+255. **M3 verdict: the lab is not signed off.** C passes its approximation error everywhere; A and A-away fail p99 at
+     outlines (A's g1 mean too), most of it the model's own floor (the scale-1 reference fails p99 on 5 of A's 7 crops).
+     The strict review fails: lobes in A's dark bodies, hatching/terraces in shaded flanks (in the GT too), the dot
+     lattice before the history settles, C's horizon rows, B's flat "pill" cloud and opaque disc crossing, and mobile
+     high's edge staircase. Model error is pending: there are no photos. Details: `TASKS.md` M3.

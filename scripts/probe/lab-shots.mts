@@ -89,6 +89,8 @@ const REF_ACCUM = 64;
 /** A ground-truth frame takes seconds once T12 lands, and the mean wants 64 of them. */
 const GT_TIMEOUT_MS = 15 * 60_000;
 const REF_TIMEOUT_MS = 180_000;
+/** A live shot waits this long after ready: ~3 whole 4×4 cycles at 15 Hz, so the history has filled (T14 Request 5, M3 #250). */
+const LIVE_SETTLE_MS = 3000;
 /** The presets whose sky is blue by day, which the cloud segmentation (lab-metrics.mts) needs. */
 const DAYTIME = new Set<Preset>(["A", "C"]);
 
@@ -121,7 +123,8 @@ if (unknown.length) {
   console.error(`[lab] unknown state ${unknown.join(", ")}: choose from ${STATES.map((s) => s.id).join(" ")}`);
   process.exit(2);
 }
-const states = STATES.filter((s) => !wanted.length || wanted.includes(s.id));
+// The -gt states take hours at DPR 2 (T12), so they run only when named (T12 Request 3, M3 #250).
+const states = STATES.filter((s) => (wanted.length ? wanted.includes(s.id) : !s.gt));
 
 const now = new Date();
 const stamp = `${now.getFullYear()}${String(now.getMonth() + 1).padStart(2, "0")}${String(now.getDate()).padStart(2, "0")}-${String(now.getHours()).padStart(2, "0")}${String(now.getMinutes()).padStart(2, "0")}${String(now.getSeconds()).padStart(2, "0")}`;
@@ -151,10 +154,17 @@ const waitAccum = async (page: Page, id: string, timeout: number) => {
     console.warn(`[vol] ${id}: window.__vol.accumReady is not exposed (the renderer predates T10): accum=${REF_ACCUM} has no effect, so this is not a reference render`);
     return false;
   }
-  await page.waitForFunction(() => {
-    const v = (window as { __vol?: VolHook }).__vol;
-    return !!v && (v.error !== null || v.accumReady === true);
-  }, { timeout, polling: 100 });
+  try {
+    await page.waitForFunction(() => {
+      const v = (window as { __vol?: VolHook }).__vol;
+      return !!v && (v.error !== null || v.accumReady === true);
+    }, { timeout, polling: 100 });
+  } catch (e) {
+    // A ground truth at DPR 2 needs hours (T12); a timeout must not throw away the rest of the run (M3 #250).
+    if (!(e instanceof Error && e.name === "TimeoutError")) throw e;
+    console.warn(`[vol] ${id}: the mean was not ready within ${Math.round(timeout / 60_000)} min: shooting the partial mean, NOT a converged reference`);
+    return false;
+  }
   const v = await page.evaluate(() => (window as { __vol?: VolHook }).__vol);
   if (!v || v.error) throw new Error(`[vol] ${id}: ${v?.error ?? "renderer went away while accumulating"}`);
   return true;
@@ -325,7 +335,7 @@ const shoot = async (
     throw new Error(`[lab] ${s.name}: the lab did not read scale=1&reproject=0&accum=${REF_ACCUM} (its state says scale=${v.state.scale} reproject=${v.state.reproject} accum=${v.state.accum})`);
   }
   const accumConfirmed = s.ref ? await waitAccum(page, s.id, s.gt ? GT_TIMEOUT_MS : REF_TIMEOUT_MS) : null;
-  await page.waitForTimeout(300);
+  await page.waitForTimeout(s.ref ? 300 : LIVE_SETTLE_MS);
   const file = `${OUT}/${s.name}.png`;
   await page.screenshot({ path: file });
   console.log(file);
@@ -403,7 +413,8 @@ if (states.some((s) => s.id === "A")) {
   const v = await waitReady(page);
   for (const [name, label, wait] of [
     ["A-drift-0s", "A · 0 s", 0],
-    ["A-drift-10s", "A · +10 s", 10_000],
+    // shoot() settles LIVE_SETTLE_MS before each capture, so the two frames stay 10 s apart.
+    ["A-drift-10s", "A · +10 s", 10_000 - LIVE_SETTLE_MS],
   ] as const) {
     await page.waitForTimeout(wait);
     await shoot(page, { name, id: "A-drift", preset: "A", label, group: "A drift (10 s apart)", w: REF_SIZE.w, h: REF_SIZE.h, dpr: REF_SIZE.dpr, tier: v.tier, ref: false, gt: false }, REF_SIZE, v.tier);
@@ -538,7 +549,7 @@ const shootHtml = async (html: string, out: string, width: number) => {
 /** How a sheet's heading describes a reference or ground-truth shot. */
 const refLabel = (s: Shot) =>
   s.accumConfirmed === false
-    ? "NOT a reference render (the renderer predates T10)"
+    ? "NOT a converged reference (the mean timed out, or the renderer predates T10)"
     : `${s.gt ? "gt=1 · " : ""}scale 1 · no reprojection · mean of ${REF_ACCUM} frames`;
 
 // crops.png: one row per 1440×900 shot: the six grid crops side by side, the horizon band under them.
@@ -640,6 +651,6 @@ await shootHtml(
 
 const notRefs = shots.filter((s) => s.ref && !s.accumConfirmed).map((s) => s.name);
 console.log(
-  `${OUT} — ${shots.length} shots (${shots.length} masked), ${cropEntries.length} crops${notRefs.length ? `; ${notRefs.join(", ")}: NOT reference renders (scale, reproject and accum have no effect before T10)` : ""}`,
+  `${OUT} — ${shots.length} shots (${shots.length} masked), ${cropEntries.length} crops${notRefs.length ? `; ${notRefs.join(", ")}: NOT converged references (the mean timed out, or scale, reproject and accum have no effect before T10)` : ""}`,
 );
 await browser.close();

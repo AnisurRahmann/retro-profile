@@ -21,6 +21,9 @@ don't collide. The detail goes in `handoffs/<id>.md`.
 | **T11** Checkerboard reconstruction, layered output | Claude Code | T8 | `reproject.glsl.ts`, `targets.ts`, `tiers.ts`, `CloudPipeline` in `types.ts`, the lab page shell, the output wiring in `renderer.ts` | (session brief) |
 | **M2** Merge and review of T9–T11 | Claude Code | T9–T11 | everything volumetric (review fixes), BRIEF, DECISIONS | inline |
 | **T13** Base altitude, photo refs, GT and masked shots | GLM | M2 | `weather-map.ts` + tests, `scripts/probe/lab-*.mts` + package scripts, `docs/volumetric/refs/**`, BRIEF "Tools" (append), `.gitignore` (one line) | inline (the conductor's prompt) |
+| **T12** Lighting and sampling rebuild (BSM, adaptive march, GT) | Claude Code | M2 | `density`, `lighting`, `march`, `bsm` `.glsl.ts`, the BSM and GT parts of `targets.ts`, `TIERS` steps/BSM in `types.ts`, `lab-state.ts` `gt`, `sun-cell.ts`, `PORT.md`, `third_party/three-geospatial/` | inline (the conductor's prompt) |
+| **T14** 4×4 temporal reuse, tier configs, the budget | Claude Code | T12, T13 | `reproject.glsl.ts`, the temporal parts of `targets.ts`, `tiers.ts`, `TIERS` in `types.ts`, the frame-loop wiring in `renderer.ts` | inline (the conductor's prompt) |
+| **M3** Merge and review of T12–T14 | Claude Code | T12–T14 | everything volumetric (review fixes), BRIEF, DECISIONS | inline |
 
 **Order.** T1, T2, T3 and T4 can run in parallel once T0 is merged. T5 needs T4, and T6 needs T3. M1 waits for all
 six. Then T7, then T8. T8 ends with status `needs-human`: the owner reviews the lab before anything reaches the home
@@ -797,3 +800,104 @@ these are the short forms, with the lab's numbers to calibrate an eye. All use *
 **Next:** M-review: the budget decision (accept, desktop on medium, or cut the fixed costs: cascade and background
 draws split over frames), fold T14's TEMP URL overrides into LabState; M3: A's p99 floor and the terraces.
 <!-- /T14 -->
+
+<!-- M3 -->
+### M3: merge and review of T12–T14
+
+**Status:** done (2026-11-29, `feat/volumetric-lab`, worktree `../rp-M3`). The lab is **not** signed off (below).
+Nothing touches the home page.
+
+**Merged** (`--no-ff`, gates green after each): `vol/T13-refs-basealt` (`40ce84a`; 563 tests), then
+`vol/T14-temporal` (`39540d0`, which carries T12 `c8b8d6a`; 580 tests; sky up-front 10.6 kB, renderer idle 34.7 / 35.0 kB).
+No conflicts. T14 is done (budget missed and said so), so T12 came in through it.
+
+**Review of the branches** (no prompts in `prompts/` for T12–T14; ownership from the conductor's prompts and hand-offs):
+- **T13:** 16 files, all in its list. Tests are real: EXIF on fixtures built in the test (both byte orders, truncation),
+  each ratio metric on a synthetic image with a known answer, nine A-channel tests. Weak spot: `lab-shots.mts` /
+  `lab-refs.mts` are outside `pnpm typecheck` (T9 R3, T13 R3, still open).
+- **T12:** model modules, BSM, GT, `lab-state`, `sun-cell`, `PORT.md`, the licence. Outside its list: three
+  `renderer.ts` lines (#226), accepted (#251). `vol-bsm.test.ts` pins the refresh rule, the key light, tile coverage
+  and the jitter bounds. Nothing unit-tests the GLSL (the GT pairs and e2e do).
+- **T14:** `reproject.glsl.ts`, temporal `targets.ts`, `TIERS`, frame-loop wiring. Outside its list: `lab-gpu.mts`
+  and the `VolDebug` measurement fields (#251), accepted. Its tests pin Bayer coverage, block-multiple sizing, the
+  history weighting and the jitter; "every tier names a pattern" is only a smoke check. The shader maths (clip,
+  P-generalised resolve) is untested by units.
+- **Licence:** `third_party/three-geospatial/LICENSE` (MIT, Shota Matsuda) is present; `density`, `bsm`, `lighting`
+  and `march` `.glsl.ts` each open with "Ported from @takram/three-clouds (MIT) …". No other module holds ported code
+  (the cascade layout in `targets.ts` is ours, `PORT.md` "Adapt").
+
+**M3's own changes:** BRIEF §2/§3/§5/§6/§11 to the T12/T14 renderer (#253); `lab-shots.mts`: live settle 3 s, a
+timed-out mean no longer ends the run, `-gt` states only when named (#250); the board rows for T12, T14, M3.
+
+**Run** (`.shots/volumetric-lab/M3/`, `LAB_URL=http://localhost:3014`): `lab:shots` (28 shots + 28 masked, 112 crops,
+`sheet.png`, `crops.png`, `masked.png`, `pair-A.png`, `metrics.json`), `lab:gpu` (`gpu.json`), `lab:refs`
+(`refs/`: no photos). The first `lab:shots` run with all ten states died at A-gt's 15-min wait (#250). The GT pairs come
+from T12's converged DPR 1 GTs (`t12-gt/`), unchanged model (#252): `pair-A-gt.png`, `pair-A-away-gt.png`,
+`pair-C-gt.png` (+ `-band`), each 300×300 DPR 1 crop of the high-tier pipeline beside the GT's; per-tier captures
+and ΔL in `gtcmp/<tier>/`; `gtcmp/tier-vs-gt-A.png` shows the medium/low field difference.
+
+**GPU** (`M3/gpu.json`, layered, mean ms/frame; comp traced on the target cells only; frame = slowest frame by kind):
+
+| Viewport | Tier | A | B | C | comp A / B / C | slowest frame A / B / C |
+| --- | --- | --- | --- | --- | --- | --- |
+| 1920×1080 DPR 2 | high | 3.98 | 4.07 | 3.16 | 0.80 / 0.90 / 0.88 | 18.3 / 17.0 / 13.9 |
+| 1920×1080 DPR 2 | medium | 3.52 | 3.36 | 2.65 | – | 17.8 / 11.0 / 18.3 |
+| 1920×1080 DPR 2 | low | 3.22 | 3.80 | 1.85 | – | 18.5 / 14.7 / 16.6 |
+| 375×812 DPR 3 | high | 2.95 | 2.78 | 1.44 | – | 7.9 / 16.5 / 5.8 |
+| 375×812 DPR 3 | medium | 2.43 | 2.03 | 0.89 | – | 5.1 / 6.4 / 2.1 |
+| 375×812 DPR 3 | low | 1.93 | 1.81 | 0.84 | 0.91 / 0.84 / 0.90 | 4.2 / 5.1 / 2.8 |
+
+Budget (sum + comp): desktop high **4.78 / 4.97 / 4.04, OVER** 2.5 and at/over the 4.0 ceiling; every desktop cell has
+frames over 8 ms. Mobile low **2.84 / 2.65 / 1.74**, under 3, no frame over 8 ms.
+
+**Approximation error** (real-time against GT; ΔL per crop g0–g5 + band, mean / p99, targets 3% / 10%):
+
+| State | Config | mean range (avg) | p99 range (avg) | p99 fails | Verdict |
+| --- | --- | --- | --- | --- | --- |
+| A | high pipeline | 1.03–3.27 (1.96) | 13.0–37.6 (20.8) | 7/7 | FAIL (g1 mean, all p99) |
+| A | model alone (scale 1, accum 64) | 0.59–2.36 (1.17) | 5.9–27.3 (13.5) | 5/7 | FAIL p99 (the model's floor) |
+| A-away | high pipeline | 1.07–1.87 (1.45) | 10.2–15.1 (12.2) | 7/7 | FAIL p99 |
+| A-away | model alone | 0.80–1.35 (1.07) | 6.9–14.1 (9.8) | 2/7 | FAIL p99 |
+| C | high / medium / low | ≤ 1.04 (0.85) | 3.1–4.1 (3.4) | 0/7 | **PASS** |
+| C | model alone | 0.44–1.19 (0.97) | 2.4–3.7 (3.2) | 0/7 | PASS |
+| A, A-away | medium, low | 3.6–4.9 avg | 36–48 avg | 7/7 | not comparable (#252: other field) |
+| B | – | – | – | – | no GT (T12) |
+
+**Model error** (GT/lab against photos): **pending**, `refs.json` is `[]`. The lab's own ratios for that comparison are
+in `metrics.json` `frames[]` (A-high 1440: frameEdgeWidth 7.75 device px, frameBodyStd 0.097, sunRatio 1.45, baseTop
+0.90, lumSpread 0.91, horizonCalm 1.75; C-high: 5.05, 0.007, 1.21, 0.62, 0.50, 1.89; B-high: sunRatio 3.94).
+
+**Metrics** (`metrics.json` summary, 1440×900 mean of 6 crops): A-high lattice 0.0082 at the 3 s settle, 0.0068 at
+A-drift-10s (target 0.0070); edgeWidth A-high 4.17 CSS px (A-ref 2.74), medium 4.36, low 4.64; A-away high 5.80;
+C-high bandStreak 2.78 (C-ref 21.1).
+
+**Review (strict photographer, 100% crops; paths under `.shots/volumetric-lab/M3/`; verdicts hold for every tier
+unless noted).**
+
+| # | Item | A 1440 | A 375 | B 1440 | B 375 | C 1440 | C 375 | A-away 1440 | A-away 375 |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 1 | Sunlit tops, darker bases | PASS (baseTop 0.90) | PASS | PASS | PASS | – | – | PASS (0.77) | PASS (0.58) |
+| 2 | Detailed edges, no smear | FAIL: staircase on outlines, grain in thin cloud (`crops/A-high-1440x900-g1`, `-g4`) | FAIL: staircase + hatched smear in bodies (`A-high-375x812`, y 700–1150); low blurred | FAIL: stepped rims, flat fills (`crops/B-high-1440x900-g4`) | FAIL | PASS overhead (`crops/C-high-1440x900-g1`) | PASS | PASS, soft (edge 5.8 px) | PASS, soft |
+| 3 | Shrink to horizon, no banding | PASS (`A-high-1440x900-masked`) | PASS | FAIL: flat-based "pill" cloud above the horizon (`B-high-1440x900-masked`, `B-high-375x812-masked`) | FAIL | FAIL: horizontal rows (`C-high-1440x900-masked`, `crops/C-high-1440x900-band`) | FAIL (low worst, horizonCalm 9.8) | PASS | PASS |
+| 4 | Warm undersides, silver lining | – | – | PASS (rims present; interiors flat) | PASS | – | – | – | – |
+| 5 | Sun hidden / bleeds through | the disc sits under the cumulus top, glow above it (`A-high-1440x900`, x 1215–1665, y 0–450) | same | FAIL: partly covered by an opaque fragment, hard disc, no bleed (`B-high-1440x900`, x 1215–1665, y 1148–1598) | FAIL (`B-low-375x812`) | – | – | – | – |
+| 6 | Overcast deck, no tiling | – | – | – | – | FAIL: continuous, no tile repeat, rows toward the horizon | FAIL | – | – |
+| 7 | Mobile equally real | – | FAIL (high staircase, low a different field) | – | FAIL | – | FAIL (rows) | – | PASS |
+
+| Explicit check | Verdict | Evidence |
+| --- | --- | --- |
+| No contour plateaus or hatching in shaded bodies | **FAIL** | Horizontal striations on A's flanks in the pipeline **and the GT** (`pair-A-gt.png` g2, g5: the shape noise's terraces, T12 #8); hatched smear in mobile high's dark bodies (`A-high-375x812`) |
+| No dot lattice | **FAIL (borderline)** | lattice 0.0082 on A-high at 3 s, 0.0068 settled (A-drift-10s) against 0.0070; faint speckle in thin lit cloud (`crops/A-high-1440x900-g1`) |
+| No ruler-straight base strips at the horizon (masked) | **FAIL** on B and C, PASS on A and A-away | `masked.png`: B's flat pill cloud; C's rows. A and A-away bases are ragged |
+| A's sun visible whenever no cloud covers it | **FAIL (preset)** | In A's preset the disc is covered by the main cumulus's top (sunPx 1440, 326 lies under the fringe); only a soft glow shows above it. No uncovered moment to judge (owner, T10 R2) |
+| B's sun partly covered, light bleeding through | **FAIL** | Partly covered, yes; the covering fragment is opaque and the disc's edge stays hard (`B-high-1440x900`, `B-low-375x812`). The e2e's transmittance band passes |
+| Lobes in A's dark bodies | **FAIL** | Smooth grey bellies (`crops/A-high-1440x900-g4`, `pair-A-gt.png` g4): in the GT too, so the model |
+
+**e2e** (`pnpm build:e2e && E2E_PORT=3111 pnpm e2e:only tests/e2e/lab-cloud-at-sun.spec.ts tests/e2e/lab-smoke.spec.ts
+--repeat-each=3 --workers=1`): **9/9 PASS** (lab-smoke 3/3; cloud-at-sun "cloudAtSun=1 hides the disc" 3/3, "B: edge" 3/3).
+
+**Open (owner):** the desktop budget (#254, T14 #249); per-tier SHAPE size or per-tier GTs (#252); A's preset with its sun
+covered; photos for the model error; B's ground truth (a resumable GT, T12 R0). **For M4:** the shape noise's terraces
+(finer shape tile or tricubic reads, re-render every GT), lobes in dark bellies, C's horizon rows, B's pill cloud and
+flat backlit fills, the 4×4 staircase on outlines, shadow-map/background frames over 8 ms.
+<!-- /M3 -->
