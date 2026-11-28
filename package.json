@@ -26,6 +26,9 @@
     "lab:shots": "tsx scripts/probe/lab-shots.mts",
     "lab:gpu": "tsx scripts/probe/lab-gpu.mts",
     "lab:refs": "tsx scripts/probe/lab-refs.mts",
+    "lab:seeds": "tsx scripts/probe/lab-seeds.mts",
+    "lab:gt": "tsx scripts/probe/lab-gt.mts",
+    "lab:tiers": "tsx scripts/probe/lab-tiers.mts",
     "check:bundle": "tsx scripts/check-bundle.ts"
   },
   "dependencies": {
