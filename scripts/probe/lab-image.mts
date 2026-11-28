@@ -275,3 +275,110 @@ export function resampleRgb(img: Raster, scale: number, origin: [number, number]
   }
   return { width: hx.count, height: hy.count, data: out };
 }
+
+// ─── Resampling, compositing and linear luminance (T13) ─────────────────────────────────────────────────────────
+
+/**
+ * Box-filter resample by `scale`: each output pixel is the area-weighted mean of the pixels under its footprint (a
+ * separable pass per axis). scale ≥ 1 gives the image itself. The output is round(width · scale) × round(height · scale):
+ * lab-refs brings a photo from its own pixels per degree to the lab's with it.
+ */
+export function boxResample(img: Raster, scale: number): Raster {
+  const { width: w, height: h, data } = img;
+  if (scale >= 1) return img;
+  const ow = Math.max(1, Math.round(w * scale));
+  const oh = Math.max(1, Math.round(h * scale));
+  const sx = ow / w;
+  const sy = oh / h;
+  // Each source row reduced along x: the mean of each output column's footprint (3 floats per column).
+  const mid = new Float32Array(h * ow * 3);
+  for (let y = 0; y < h; y++) {
+    const from = y * w * 4;
+    const to = y * ow * 3;
+    for (let i = 0; i < ow; i++) {
+      const x0 = i / sx;
+      const x1 = (i + 1) / sx;
+      let r = 0;
+      let g = 0;
+      let b = 0;
+      let weight = 0;
+      for (let x = Math.floor(x0); x < Math.min(w, Math.ceil(x1)); x++) {
+        const o = Math.min(x + 1, x1) - Math.max(x, x0);
+        if (o <= 0) continue;
+        r += o * data[from + 4 * x]!;
+        g += o * data[from + 4 * x + 1]!;
+        b += o * data[from + 4 * x + 2]!;
+        weight += o;
+      }
+      mid[to + 3 * i] = r / weight;
+      mid[to + 3 * i + 1] = g / weight;
+      mid[to + 3 * i + 2] = b / weight;
+    }
+  }
+  const out = new Uint8Array(ow * oh * 4);
+  for (let j = 0; j < oh; j++) {
+    const y0 = j / sy;
+    const y1 = (j + 1) / sy;
+    for (let i = 0; i < ow; i++) {
+      let r = 0;
+      let g = 0;
+      let b = 0;
+      let weight = 0;
+      for (let y = Math.floor(y0); y < Math.min(h, Math.ceil(y1)); y++) {
+        const o = Math.min(y + 1, y1) - Math.max(y, y0);
+        if (o <= 0) continue;
+        const p = (y * ow + i) * 3;
+        r += o * mid[p]!;
+        g += o * mid[p + 1]!;
+        b += o * mid[p + 2]!;
+        weight += o;
+      }
+      const q = (j * ow + i) * 4;
+      out[q] = Math.round(Math.min(255, Math.max(0, r / weight)));
+      out[q + 1] = Math.round(Math.min(255, Math.max(0, g / weight)));
+      out[q + 2] = Math.round(Math.min(255, Math.max(0, b / weight)));
+      out[q + 3] = 255;
+    }
+  }
+  return { width: ow, height: oh, data: out };
+}
+
+/** A 256-entry table: one sRGB byte through the inverse transfer function, times a Rec.709 weight. */
+const linearWeight = (k: number) => {
+  const t = new Float32Array(256);
+  for (let i = 0; i < 256; i++) {
+    const c = i / 255;
+    t[i] = k * (c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4);
+  }
+  return t;
+};
+const LW_R = linearWeight(0.2126);
+const LW_G = linearWeight(0.7152);
+const LW_B = linearWeight(0.0722);
+
+/**
+ * Linear luminance (0..1): the sRGB bytes decoded, then Rec.709 weights. lumaPlane (T9) reads the bytes as encoded,
+ * which is the brightness the eye sees off the screen; the ratio metrics (T13) need light, whose ratios an exposure
+ * change leaves alone.
+ */
+export function luminancePlane(img: Raster): Plane {
+  const out = new Float32Array(img.width * img.height);
+  const d = img.data;
+  for (let i = 0, j = 0; i < out.length; i++, j += 4) out[i] = LW_R[d[j]!]! + LW_G[d[j + 1]!]! + LW_B[d[j + 2]!]!;
+  return { width: img.width, height: img.height, data: out };
+}
+
+/** `top` (premultiplied or straight alpha, 0..255) source-over a copy of `base`, its top-left at (x, y). */
+export function compositeOver(base: Raster, top: Raster, x: number, y: number): Raster {
+  const out = { width: base.width, height: base.height, data: new Uint8Array(base.data) };
+  for (let ty = Math.max(0, -y); ty < Math.min(top.height, base.height - y); ty++) {
+    for (let tx = Math.max(0, -x); tx < Math.min(top.width, base.width - x); tx++) {
+      const t = (ty * top.width + tx) * 4;
+      const b = ((y + ty) * base.width + x + tx) * 4;
+      const a = top.data[t + 3]! / 255;
+      for (let c = 0; c < 3; c++) out.data[b + c] = Math.round(top.data[t + c]! * a + base.data[b + c]! * (1 - a));
+      out.data[b + 3] = 255;
+    }
+  }
+  return out;
+}

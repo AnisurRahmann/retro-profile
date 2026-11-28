@@ -17,3 +17,4 @@ playwright-report
 .next-dev
 .next-*/
 .scratch/
+docs/volumetric/refs/*.jp*g
