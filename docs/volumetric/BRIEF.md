@@ -29,6 +29,11 @@ Real-time volumetric clouds, ray-marched through a spherical shell, after:
 default licence is CC BY-NC-SA, which this site can't use) or from any source without a permissive licence (MIT, BSD,
 Apache, CC0). If a permissive source shaped your code, name it in your hand-off.
 
+**One sanctioned port (T12, DECISIONS #217):** the density, lighting and shadow-map maths of @takram/three-clouds
+(`three-geospatial`, commit `b012ad06`, MIT), re-expressed in our modules in km, never added as a package. The licence
+is `third_party/three-geospatial/LICENSE`; every module with ported code starts with a "Ported from" line
+(`density`, `bsm`, `lighting`, `march`); `docs/volumetric/PORT.md` maps each piece (ported, adapted, dropped).
+
 ## 3. The lab
 
 - **Route:** `/lab/clouds`. It exists in dev and test builds only. A production build returns 404 unless it was
@@ -65,6 +70,12 @@ Apache, CC0). If a permissive source shaped your code, name it in your hand-off.
 | `hold` | 0, 1 | 0 | 1: draw the clouds only on march frames (T7 option 1; judders ~3 px per step) |
 | `lift` | 0, 1 | 1 | layered: 1 lifts the alpha so C ≤ A holds exactly; 0 clamps C (the rejected original) |
 | `clampviz` | 0, 1 | 0 | layered: paint where the C ≤ A clamp would bind (a diagnostic) |
+| `gt` | 0, 1 | 0 | 1: the ground truth (T12): forces scale 1, reproject 0, single output, accum ≥ 64, and the brute-force march (§5) |
+
+Temporal overrides (T14, read by `temporalFor` in `targets.ts`, lab experiments only, not `LabState`): `pattern=2|4`,
+`hz` (march rate), `alpha` (history α), `spread` (frames per march), `jit=1` (R2 sub-pixel jitter), `clip=1` (μ ± γσ
+box) with `gamma`, `pad` (the min/max box's pad), `driftk` (the detail drift's share of the velocity). Defaults are the
+tier's (§5); `debug=bsm` shows the shadow-map atlas and `debug=basealt` the base-altitude channel.
 
 ## 4. Conventions
 
@@ -98,7 +109,9 @@ change).
 
 **Weather map (T2).** 2D, 128×128 RGBA8, LINEAR, REPEAT.
 
-- Channels: R coverage. G type (0 stratus, 0.5 cumulus, 1 cumulonimbus). B precipitation.
+- Channels: R coverage. G type (0 stratus, 0.5 cumulus, 1 cumulonimbus). B precipitation. A the cloud-base offset
+  (T13): `A = 0.5 + offsetKm / 0.6` (±0.3 km a byte span; cumulus ±0.25, Cb ±0.2, stratus ±0.08 km), decoded by the
+  density as `(A − 0.5) × 0.6` km (`DENSITY_BASE_ALT 1`). The forced cell and its wedge are exactly 0.5.
 - It is generated on the CPU from `WeatherMapParams` (deterministic per seed), clustered rather than uniform, and
   scrolled with the wind (`offset`, `velocity`).
 - The wind is time-lapsed (`WIND_TIMELAPSE`, T2 documents it) so drift is visible.
@@ -109,31 +122,54 @@ change).
 - The cloud shell is spherical: earth radius 6,360 km, base 1.5 km, top 4 km. Cumulonimbus reaches 10 km.
 - Vertical FOV is 60°, with the horizon at 82% of the viewport height from the top. `scene.ts` pitches the camera to
   do this; `viewRay(uv)` returns the ray.
-- March between the shell intersections. Clamp the march to `MAX_MARCH` (60 km) and grow the step with distance
-  (near-horizon rays are long).
-- Jitter the start with blue noise (`blueNoise(gl_FragCoord.xy)`).
-- Exit early at transmittance < 0.01.
-- Steps: high 64, medium 40, low 24 (`VOL_STEPS`). Light-march steps: 6 (`VOL_LIGHT_STEPS`).
+- March between the shell intersections, clamped to `MAX_MARCH` (60 km).
 
-**Density (T4).**
+**Primary march (T12, `march.glsl.ts`): adaptive, Nubis switching.**
 
-- SHAPE is remapped by a per-type height gradient:
-  - stratus: thin and flat
-  - cumulus: rounded, with a flat base
-  - cumulonimbus: tall, with an anvil spreading at the top
-- It is eroded by DETAIL at low density and at the edges (the standard remap), then multiplied by the weather map's
-  coverage.
-- DETAIL evolves slowly with `uTime`.
-- Precipitation darkens the base (the hook stays for later).
+- Fine steps in cloud: 50 m + 0.3% of the entry distance, × 1.003 a step (`MARCH_MIN_STEP`, `MARCH_NEAR`,
+  `MARCH_GROWTH`). Coarse, shape-only probes at 2× the fine step inside the weather's support, and takram's long step
+  (× 4, ≤ 1 km) where the weather is empty. On a hit, step back once and go fine; 8 empty fine samples → coarse again.
+- Iteration caps per tier (`VOL_STEPS`): high 192, medium 128, low 96.
+- Start jittered with blue noise + golden ratio; exit at T < 0.01.
 
-**Lighting (T4).**
+**Density (T12, `density.glsl.ts`, takram's model, one layer per type).**
 
-- Beer–Lambert with the powder term.
-- Dual-lobe Henyey–Greenstein (g 0.8 and −0.2, mixed 0.5). The silver lining comes from the forward lobe.
-- Ambient from the gradient: zenith colour on the tops, horizon colour on the bases, by height fraction.
-- Sun colour by elevation (`uSunColor`, from `gradient.ts sunColor`). Moonlight at night (`uMoonDir`, `uMoonFraction`).
-- Aerial perspective toward the horizon colour by distance.
+- Coverage filter and shape-altering function: heightScale = 1 − (2·h^0.35 − 1)², `density = remapClamped(mix(weather,
+  1, 0.6), factor, factor + 0.6)` with takram's coverage 0.4 for broken skies → 0.9 as the scene's coverage goes 0.6 →
+  0.95. Linear profile 0.75·h + 0.25. σ = 1000 × 0.2 × profile km⁻¹ (≤ 200).
+- Shape as inverse erosion (SHAPE R remapped by its low fbm, 10 km tile; T10's stratus tile kept); DETAIL modifier
+  (detail⁶ → 1 − detail by height, 0.32 km tile) with T10's footprint LOD fade to the mean (2 → 4 km).
+- Layer depths: stratus 0.6 km, cumulus 2.5 km, cumulonimbus 8.5 km, base 1.5 km moved by the weather map's A.
+- DETAIL evolves slowly with `uTime`. Precipitation darkens the base (the hook stays for later).
+
+**Shadow map (T12, `bsm.glsl.ts` + the pass in `targets.ts`).**
+
+- A Beer shadow map: 3 fixed cascades centred on the camera's ground point, ±6 / ±20 / ±60 km, in one RGBA16F atlas,
+  512² a cascade on high, 256² on medium and low (`bsmSize`). Each texel is the column through a plane at 2.75 km,
+  projected obliquely along the sun; it stores the front depth, mean extinction and max optical depth of the whole
+  column (to τ 300, no early exit), marched coarse to find cloud and 50 m inside it.
+- Refresh: at most one cascade per frame, when the field has drifted half a texel (`BSM_DRIFT_TEXELS`, the far
+  cascade tolerates 10×) or the light has turned 0.1°; between redraws the lookup is shifted by the wind.
+
+**Lighting (T12, `lighting.glsl.ts`).**
+
+- Toward the sun (the moon at night): a 3-step march (`VOL_LIGHT_STEPS`, 50–100 m jittered, doubling, ≤ 0.7 km), then
+  the shadow map's optical depth beyond it. There is no long light march in the real-time path.
+- Multiple scattering: Wrenninge octaves (8; a = b = c = 0.5) on the total τ. Phase: dual-lobe Henyey–Greenstein (g 0.8
+  and −0.2, mixed 0.5), attenuated per octave. Beer-powder × (1 − 0.8 e^(−σ × 0.15 km)).
+- Sky light: E_sky from our gradient (5 directions, once per ray) × (0.5 + 0.5·h); ground bounce (albedo 0.3, a
+  2-step march to the base). The two-stream diffuse term for stratus only.
+- Sun colour by elevation (`uSunColor`). Haze/aerial perspective e^(−d / 16 km) toward the horizon colour of the ray's
+  azimuth.
 - Output: premultiplied colour, plus transmittance.
+
+**Ground truth (T12, `gt=1`, `VOL_GT`).** The same density, phase, octaves, powder, sky and ground light, sampled by
+brute force: primary steps of 10 m wherever a step's τ would pass 0.05 (≤ 100 m in thin cloud and air, ≤ 4000
+iterations); light marched to the top of the layer (128 steps of ≤ 25 m, to τ 300) and to the ground, no shadow map;
+fresh jitter and an R2 sub-pixel offset each sweep. `createGtPipeline` draws scissored 4×4 tiles in fenced batches of
+60–120 ms; the reference is the mean of 64 whole sweeps (`__vol.accumReady`). On an M2 at 1440×900 DPR 1: A 1 h 43 min,
+A-away 1 h 20 min, C 35 min; B loses its WebGL context (macOS times out a command buffer) and has no ground truth.
+The ground truth defines the approximation error; photos (`lab:refs`) define the model error.
 
 **Background (T5), in the same pass, before the clouds.**
 
@@ -145,24 +181,36 @@ change).
 - Port the look of `src/components/sky/bodies.ts` and `particles.ts`.
 - Clouds composite over all of this with their transmittance: `final = cloud.rgb + cloud.a × background`.
 
-**Performance (T7).**
+**Performance (T7, T11, T14).**
 
-- Clouds render into an RGBA16F target at 0.35 / 0.3 / 0.25 × the drawing buffer (high / medium / low).
-- 2×2 checkerboard temporal reprojection: one pixel of each 2×2 block per frame, history reprojected with the wind
-  velocity, α 0.25, and a neighbourhood clamp against ghosting.
-- Re-march at most 15 Hz. Bilateral upsample (4 taps, weighted by the transmittance difference). Composite every
-  frame.
+- Clouds render into an RGBA16F target at 0.35 / 0.3 / 0.25 × the drawing buffer (high / medium / low), sized to a
+  multiple of the block.
+- **4×4 temporal reuse (T14), every tier** (`TIERS[tier].pattern` 4; 2 keeps T7's 2×2 lattice, selectable): each march
+  draws one pixel of every 4×4 block, in Bayer order, so a pixel is fresh once per 16 marches. History is reprojected
+  with `reprojectWorldVelocity` (wind + the detail drift), α 0.25 (`historyAlpha` counts whole cycles after a reset).
+- **Cadence:** a march every 15 Hz (`marchHz`) on every tier, **spread** over the frames until the next one: each
+  frame draws a scissored row strip of the march and of the previous march's resolve, from a snapshot of time and the
+  wind offset (double-buffered march targets, ping-pong history). No frame carries a whole march. A frame draws one of:
+  a shadow-map cascade, a background redraw, or the strips.
+- **Resolve (T11, generalised to 4×4 by T14).** A spatial estimate (the pixel's fresh sample, else the depth-bilateral
+  mix of the fresh samples around it), a min/max box in YCoCg + T from the march target's 3×3 (pad 0.5, tight for
+  non-fresh pixels), and a Catmull-Rom history clipped into it; out = mix(spatial, history, w). The μ ± γσ box (`clip=1`,
+  γ 1.25) and R2 sub-pixel jitter (`jit=1`) are built and **off**: both measured worse (T14 #242, #243).
+- Bilateral upsample to the output; with `out=layered` the background layer redraws at 3.75 Hz (`BG_HZ`).
 - Automatic tiers: high on a fine pointer, medium on a coarse one. Step down when the median frame time is over 20 ms
   for 3 s.
-- **Resolve (T11).** A spatial estimate (the pixel's fresh sample, else the bilinear mix of the fresh samples around
-  it, weighted by cloud depth), a min/max box in YCoCg + T (tight for non-fresh pixels, with an extent floor), and a
-  Catmull-Rom history clipped into it; out = mix(spatial, history, w), w = 1 − off/τ. Not the μ ± γσ box.
+
+| Tier | Scale | Pattern | March | Steps | Light | BSM |
+| --- | --- | --- | --- | --- | --- | --- |
+| high | 0.35 | 4×4 | 15 Hz, spread | 192 | 3 + BSM | 3 × 512² |
+| medium | 0.3 | 4×4 | 15 Hz, spread | 128 | 3 + BSM | 3 × 256² |
+| low | 0.25 | 4×4 | 15 Hz, spread | 96 | 3 + BSM | 3 × 256² |
 
 **The output architecture (T11, the lab's default since M2: `out=layered`).**
 
 - Two canvases, both fixed and full-viewport. Underneath, the **background layer**: its own WebGL2 context at the full
-  drawing buffer, running `displayColor(background(viewRay))` alone. It redraws on a reset and on the frame *after*
-  every `BG_EVERY`-th march, never on a march frame; the browser keeps showing it in between.
+  drawing buffer, running `displayColor(background(viewRay))` alone. It redraws on a reset and on its own clock (`BG_HZ`
+  3.75 Hz, T14 #246), on a frame that draws no march strip; the browser keeps showing it in between.
 - Above it, the **cloud layer**: the march context, its canvas `{alpha: true, premultipliedAlpha: true}` with its
   drawing buffer at s_out × the full one (s_out = the cloud target's scale, 0.35 on high), stretched by the browser.
   It writes A = 1 − T and C = D(c + T·b) − T·D(b), with b a background cache at s_out, and the alpha **lifted** to the
@@ -179,7 +227,15 @@ change).
 
 - `pnpm lab:gpu` measures both outputs: `sum` (cloud `gpuMs` + background `bgGpuMs`), `comp` on the two target
   cells, and `OVER` against sum + comp. Single output has one context, so its sum is its `gpuMs`.
-- **Targets:** high ≤ 2.5 ms at 1920×1080 DPR 2. Low ≤ 3 ms at 375×812 DPR 3. Measure with `pnpm lab:gpu`.
+- **Targets:** high ≤ 2.5 ms at 1920×1080 DPR 2 (hard ceiling 4.0). Low ≤ 3 ms at 375×812 DPR 3. Measure with
+  `pnpm lab:gpu`, layered output. **No single frame over 8 ms** (T14): `lab:gpu`'s `frame` column and `frameMaxMs`
+  are the slowest frame by kind (`__vol.passes`, tagged per frame), resets excluded.
+- `sum` double-counts part of the background layer (a timer query spans the other context's GPU work, ~0.3 ms on
+  desktop, T14 #248). The numbers below keep `lab:gpu`'s sum as it is.
+- **Final numbers (M3, `.shots/volumetric-lab/M3/gpu.json`, Apple M2):** see `TASKS.md` M3. As of T14: desktop high
+  4.90 / 5.29 / 3.21 ms (A / B / C, sum + comp), **over** the 4.0 ceiling on A and B; ~2.8 ms of it is the compositor,
+  the shadow-map redraws, the background and the composite. Its slowest frames (9–17 ms) are shadow-map and
+  background frames. Mobile low 2.80 / 2.70 / 1.75 ms, under 3, slowest frame 7.0 ms.
 - On the M2 the per-frame timer peaks (11–15 ms in every mode) are the GPU clock dropping between bursts, not a
   frame's cost (T11 D6). Judge per-frame spikes with the trace, not the timer.
 
@@ -195,7 +251,7 @@ src/components/sky/volumetric/
   assemble.ts      T0  header (+ #defines + uniforms) + modules in order + a pass's main
   debug-views.ts   T0  registerDebugView registry (?debug=<name>)
   common.glsl.ts   T0  viewRay, blueNoise, raySphere, remap, displayColor, gCloudDist
-  background.glsl.ts  T5   density.glsl.ts / lighting.glsl.ts / march.glsl.ts  T4
+  background.glsl.ts  T5   density.glsl.ts / lighting.glsl.ts / march.glsl.ts  T4, rebuilt T12   bsm.glsl.ts  T12
   reproject.glsl.ts, targets.ts, tiers.ts  T7      noise-gpu.ts  T1
 src/lib/sky/volumetric/
   scene.ts   T0  LabState → sun, moon, sky colours, stars, camera, weather params (pure)
@@ -393,3 +449,39 @@ and controls in the panel's "review" section, wired since M2 (§3 holds the full
   (verified byte-exact against Chromium on a lab screenshot) and `lab-metrics.mts` holds the metrics.
   `tests/unit/vol-lab-metrics.test.ts` checks each one on a 2×2 checkerboard, a step edge blurred with a known
   sigma, and stripes.
+
+**T13: photo references, ground truth and masked shots.**
+
+- `pnpm lab:shots [A B C A-away A-ref C-ref A-gt A-away-gt B-gt C-gt …]` — the default is the six real-time states; the four `-gt` states run only when named (M3 #250: at DPR 2 a ground truth takes hours, and a timed-out mean is shot as a partial, labelled NOT converged, instead of ending the run). New since T9:
+  - **A-gt, A-away-gt, B-gt, C-gt**: the refs plus `gt=1` (T12's parameter, a ground-truth march). A renderer without the
+    parameter ignores it, so until T12 lands they are the refs again. Captured like the refs (1440×900 DPR 2, high tier),
+    waiting for `window.__vol.accumReady` with a **15-minute** timeout: ground-truth frames take seconds, and the mean wants 64.
+  - `pair-<state>-gt.png`: each crop of `<state>-high` beside the same crop of `<state>-gt`, the two bands under them.
+    `pair-A.png` (A-high beside A-ref) is unchanged.
+  - `<name>-masked.png` for every shot, desktop and mobile, and `masked.png`, a sheet of them: the home page's landscape in
+    `--ink` over the foot of the sky. It is `SkyFallbackBand` (the first-paint fallback, built from the same world and path
+    data as the canvas), rendered into the lab page and laid out by the site's own CSS, so its height is `--band-h` there
+    (18vh from 808 px wide, else 14svh, 110–200 px), with its foot on the lab's horizon row. It is an approximation: the
+    home page pins the band to the viewport's foot, and phones draw another scene (`refs/README.md`).
+- `pnpm lab:refs` — the photo references (`refs/README.md` says what to shoot, `refs.json` lists them): the same metrics on
+  photos of real skies. Each photo is decoded by Chromium (no image dependency), its field of view read from the JPEG's EXIF
+  (`FocalLengthIn35mmFilm`, parsed by hand: `hFOV = 2·atan(18 / f)` across the long side; else `hFovDeg`), and it is brought to
+  the lab's scale, 33.7 px per degree (the 1440×900 DPR 2 frame), with a box filter, so a number in px means the same on both.
+  Writes `.shots/volumetric-lab/refs/metrics.json` and prints the median and range per state.
+  `pnpm lab:refs --grid <photo>` writes a labelled pixel grid over a photo, to read `sunPx` and `horizonRow` off.
+- **The ratio metrics** (T13): one set per shot in `metrics.json`'s `frames[]` (every shot, the whole frame), and in the refs'
+  `metrics.json` under the same names. They compare runs and photos. They are not gates.
+  - `edgeWidth` (refs) is `frameEdgeWidth` (lab): T9's `edgeWidth` in **device px** over the whole sky above the horizon.
+    `bodyStd` is `frameBodyStd`: likewise. T9's per-crop `edgeWidth` and `bodyStd` in `summary[]` are unchanged.
+  - `sunRatio`: the median linear luminance 4–6° from the sun over that 30–40° from it, the rings cut at the horizon and
+    drawn with the frame's px per degree (`pxPerDeg`). The far ring the brief names, 85–95°, is used only where the frame
+    holds it (a panorama): neither the lab's 85° frame nor a 1× camera reaches 95°. `sunFarDeg` records which was used,
+    `sunNearPx` and `sunFarPx` how many px counted.
+  - `baseTop` (daytime states): cloud px are those that are not sky (HSV saturation < 0.3, or hue outside 190–250°), above
+    the horizon and outside 1.5° of the sun. For each connected region of ≥ 2000 px, the mean luminance of its lowest fifth
+    of rows over its highest fifth; the median over the regions (`baseTopRegions`). Under 1: darker bases.
+  - `lumSpread` (daytime states): (p95 − p5) / p99 of the cloud px's linear luminance (`cloudPixels`).
+  - `horizonCalm`: the streak metric on the 4° above the horizon. (`bandStreak` is T9's, on the 300-device-px band.)
+  - Luminance is linear, the sRGB bytes decoded: that is what makes the four ratios independent of exposure. The sky rule
+    holds by day only. B's dusk sky is neither blue nor grey, so `baseTop` and `lumSpread` are null for B.
+  - A photo with no field of view (no EXIF focal length and no `hFovDeg`) gives no `sunRatio` and no `horizonCalm`.

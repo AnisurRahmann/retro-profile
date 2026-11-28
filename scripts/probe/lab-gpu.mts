@@ -8,6 +8,8 @@
  * amortised per frame, plus **comp** = the browser compositor's busy ms per frame (VizCompositorThread, from a 3 s
  * Chrome trace). comp is traced on the two target cells only (high at 1920×1080, low at 375×812); `OVER` compares
  * sum + comp with the target. Prints a table and writes <run>/gpu.json (RUN_DIR files it beside a lab:shots run).
+ * T14 adds `frame`: the cloud context's slowest single frame in the window (__vol.gpuFrameMaxMs, resets excluded;
+ * the brief's cap is 8 ms). `max` is the slowest 60-frame mean, as before.
  * Needs a dev or test build running: LAB_URL is required, and there is no default port.
  * Usage: LAB_URL=http://localhost:<port> pnpm lab:gpu [A B C ...]   (states; default all)   OUTS=single,layered
  */
@@ -135,7 +137,7 @@ const browser = await chromium.launch({ args: ["--use-angle=metal", "--enable-gp
 console.log(`Lab GPU ms/frame · EXT_disjoint_timer_query_webgl2 · ${MEASURE_MS / 1000} s per cell · ${BASE}`);
 console.log("sum = cloud + bg context (amortised means); comp = VizCompositorThread ms/frame (target cells); OVER: sum + comp");
 console.log(
-  `${"state".padEnd(6)}${"tier".padEnd(7)}${"out".padEnd(8)}${"viewport".padEnd(16)}${"sum".padStart(7)}${"p95".padStart(7)}${"max".padStart(7)}${"cloud".padStart(7)}${"bg".padStart(6)}${"comp".padStart(6)}  ${"n".padStart(3)}${"frames".padStart(6)}`,
+  `${"state".padEnd(6)}${"tier".padEnd(7)}${"out".padEnd(8)}${"viewport".padEnd(16)}${"sum".padStart(7)}${"p95".padStart(7)}${"max".padStart(7)}${"frame".padStart(7)}${"cloud".padStart(7)}${"bg".padStart(6)}${"comp".padStart(6)}  ${"n".padStart(3)}${"frames".padStart(6)}`,
 );
 for (const vp of VIEWPORTS) {
   const page = await browser.newPage({
@@ -150,7 +152,10 @@ for (const vp of VIEWPORTS) {
         await page.goto(`${BASE}/lab/clouds?${stateQuery(id, tier)}&out=${out}`, { waitUntil: "load" });
         const { tier: ran, out: ranOut } = await waitReady(page);
         await page.waitForTimeout(WARMUP_MS);
+        await page.evaluate(() => (window as { __vol?: VolDebug }).__vol?.control?.({ resetStats: true }));
         const { samples, cloud, bg, frames, error } = await measure(page);
+        // T14: the slowest single frame of the cloud context in the window (resets excluded), from __vol.passes.
+        const frameMax = await page.evaluate(() => (window as { __vol?: VolDebug }).__vol?.gpuFrameMaxMs ?? null);
         const { mean: sum, p95, max } = stats(samples);
         const target = targetMs(tier, vp);
         const comp = target !== null && !error ? await compositorMs(page) : null;
@@ -159,7 +164,7 @@ for (const vp of VIEWPORTS) {
         const miss = !error && !samples.length ? "EXT_disjoint_timer_query_webgl2 unavailable" : error;
         const ms = (x: number | null, w = 7) => (x === null ? "–".padStart(w) : x.toFixed(2).padStart(w));
         console.log(
-          `${id.padEnd(6)}${tier.padEnd(7)}${out.padEnd(8)}${`${vp.w}×${vp.h} DPR ${vp.dpr}`.padEnd(16)}${ms(sum)}${ms(p95)}${ms(max)}${ms(mean(cloud))}${ms(out === "layered" ? mean(bg) : null, 6)}${ms(comp, 6)}  ${String(samples.length).padStart(3)}${String(frames).padStart(6)}${over ? "  OVER" : ""}${ran !== tier ? `  RAN ${ran}` : ""}${ranOut !== out ? `  OUT ${ranOut}` : ""}${miss ? `  ${miss}` : ""}`,
+          `${id.padEnd(6)}${tier.padEnd(7)}${out.padEnd(8)}${`${vp.w}×${vp.h} DPR ${vp.dpr}`.padEnd(16)}${ms(sum)}${ms(p95)}${ms(max)}${ms(frameMax)}${ms(mean(cloud))}${ms(out === "layered" ? mean(bg) : null, 6)}${ms(comp, 6)}  ${String(samples.length).padStart(3)}${String(frames).padStart(6)}${over ? "  OVER" : ""}${ran !== tier ? `  RAN ${ran}` : ""}${ranOut !== out ? `  OUT ${ranOut}` : ""}${miss ? `  ${miss}` : ""}`,
         );
         rows.push({
           state: id,
@@ -171,6 +176,7 @@ for (const vp of VIEWPORTS) {
           gpuMeanMs: sum,
           gpuP95Ms: p95,
           gpuMaxMs: max,
+          frameMaxMs: frameMax,
           cloudMeanMs: mean(cloud),
           bgMeanMs: out === "layered" ? mean(bg) : null,
           compositorMs: comp,

@@ -3,9 +3,11 @@ import { describe, expect, expectTypeOf, it } from "vitest";
 import { LAB_DEFAULTS, LAB_PRESETS, type LabState } from "@/components/sky/volumetric/types";
 import {
   ACCUM_MAX,
+  GT_MIN_ACCUM,
   SCALE_RANGE,
   SOUT_RANGE,
   parseLabState,
+  gtState,
   presetState,
   serialiseLabState,
 } from "@/lib/sky/volumetric/lab-state";
@@ -177,7 +179,7 @@ describe("serialiseLabState", () => {
     expect(serialiseLabState(DEFAULTS)).toBe(
       "date=2026-12-15&t=11%3A00&cov=0.38&type=cumulus&wind=15&from=270&precip=0" +
         "&tier=high&sunAz=&sunEl=&cloudAtSun=0&freeze=0&seed=1&view=&debug=" +
-        "&scale=&reproject=1&accum=0&out=layered&sout=&hold=0&lift=1&clampviz=0",
+        "&scale=&reproject=1&accum=0&out=layered&sout=&hold=0&lift=1&clampviz=0&gt=0",
     );
   });
 
@@ -225,8 +227,20 @@ describe("serialiseLabState", () => {
       hold: 1,
       lift: 0,
       clampviz: 1,
+      gt: 0,
     };
     expect(roundTrip(s)).toEqual(s);
+  });
+
+  it("round-trips the ground truth (T12), which forces scale 1, reproject 0, single and accum ≥ 64", () => {
+    const gt: LabState = { ...presetState("B"), gt: 1, scale: 1, reproject: 0, out: "single", accum: 64 };
+    expect(roundTrip(gt)).toEqual(gt);
+    expect(roundTrip({ ...gt, accum: 128 })).toEqual({ ...gt, accum: 128 });
+    expect(parseLabState("gt=1")).toEqual({ ...DEFAULTS, gt: 1, scale: 1, reproject: 0, out: "single", accum: GT_MIN_ACCUM });
+    expect(parseLabState("gt=1&scale=0.35&reproject=1&out=layered&accum=8")).toEqual(parseLabState("gt=1"));
+    expect(parseLabState("gt=1&accum=200").accum).toBe(200);
+    expect(parseLabState("gt=2").gt).toBe(0);
+    expect(gtState({ ...DEFAULTS, scale: 0.5 })).toEqual({ ...DEFAULTS, scale: 0.5 });
   });
 
   it("round-trips every preset", () => {

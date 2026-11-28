@@ -3,11 +3,12 @@
  * T7's own uniforms are declared here, prefixed uRp (they are not CLOUD_UNIFORMS); targets.ts sets them.
  *
  * The passes (targets.ts):
- *   march      one pixel of each 2×2 block of the cloud target (uRpOffset, Bayer order), into a half-size RGBA32F
+ *   march      one pixel of each P×P block of the cloud target (uRpOffset, Bayer order; P = TIERS[tier].pattern, T14),
+ *              jittered within its pixel once per cycle (uRpJitter), into a 1/P-size RGBA32F
  *              target: rgb premultiplied radiance, a = floor(distance × REPROJECT_DIST_SCALE) + transmittance
  *              (reprojectPack). The header has a single `out vec4`, so the distance rides in the alpha's integer part.
  *   resolve    the cloud target (RGBA16F, tier scale): the previous one reprojected with the wind and clipped to
- *              the fresh samples' variance box, mixed with a spatial estimate from the fresh samples (T11, see
+ *              the fresh samples' box, mixed with a spatial estimate from the fresh samples (T11, see
  *              reprojectResolve); a fresh pixel takes its own sample at uRpAlpha.
  *   velocity   the cloud field's screen motion (viewport uv per second) on a coarse grid, for the composite's shift.
  *   background / display  full-resolution caches of background(rd) (linear, RGBA16F) and of displayColor of it
@@ -32,8 +33,11 @@ uniform sampler2D uRpVel;
 // The background caches at full resolution: linear (RGBA16F) and displayColor'd (RGBA8).
 uniform highp sampler2D uRpBg;
 uniform sampler2D uRpDisplay;
-// The cloud-target pixel of each 2×2 block marched this time.
+// The cloud-target pixel of each block marched this time, the block's edge (T14: TIERS[tier].pattern, 2 or 4) and the
+// march's sub-pixel jitter (cloud-target px).
 uniform ivec2 uRpOffset;
+uniform float uRpBlock;
+uniform vec2 uRpJitter;
 // Animation seconds since the history was resolved (resolve), or since the last resolve (composite).
 uniform float uRpDt;
 // 0 = no usable history (first frame, resize, new state): take the nearest fresh sample.
@@ -56,11 +60,21 @@ const float REPROJECT_LUMA_FLOOR = 0.05;
 // The clip box's least half-extent: in Y, Co and Cg relative to the box's brightest luminance, and in transmittance.
 const float REPROJECT_EXTENT_FLOOR = 0.03;
 const float REPROJECT_EXTENT_FLOOR_T = 0.01;
-// A non-fresh pixel's box is its nearest fresh samples' min/max, padded by this share of the 3×3 range: tight
-// enough to catch sub-texel reprojection lag (the dot lattice), loose enough not to clip jitter noise into grain.
-const float REPROJECT_BOX_PAD = 0.5;
+// A non-fresh pixel's box is its nearest fresh samples' min/max, padded by a share of the 3×3 range (uRpPad, T11's
+// 0.5, set by targets.ts): tight enough to catch sub-texel reprojection lag (the dot lattice), loose enough not to
+// clip jitter noise into grain. T14 measured 0 at 4×4: 5% less ghosting, 20% more error frozen.
 // The spatial estimate's depth falloff, relative to the group's depth (a cloud 25% nearer weighs e^-1).
 const float REPROJECT_DEPTH_SIGMA = 0.25;
+// T14, the clip box. 1: μ ± γσ of the fresh samples in the march target's 3×3 around the nearest one (YCoCg + T), as
+// the T14 brief asks; 0: T11's min/max of the samples the spatial estimate mixes, padded (REPROJECT_BOX_PAD).
+// The clip box (T14 matrix; targets.ts temporalFor): uRpClip 1 = μ ± uRpGamma·σ of the 3×3 fresh samples around the
+// nearest one, as the T14 brief asked; 0 = T11's min/max (the default: the variance box ghosted 12% more at 4×4 and
+// clipped wisps, as T11 found at 2×2).
+uniform float uRpClip;
+uniform float uRpGamma;
+// The min/max box's pad, and the detail drift's share of the reprojection velocity (1; 0 ghosted 5% more, T14).
+uniform float uRpPad;
+uniform float uRpDriftK;
 // Bilateral falloff on the transmittance difference (per unit of transmittance).
 const float REPROJECT_SHARPNESS = 4.0;
 // Transmittance change per full-resolution pixel above which the upsample is bilateral (an edge).
@@ -88,7 +102,7 @@ vec4 reprojectUnpack(vec4 m, out float dist) {
 // and the 2×2 cadence turns the lag into stripes across the wind on thin cloud.
 vec3 reprojectWorldVelocity() {
   vec2 dir = length(uWindVel) > 1e-8 ? normalize(uWindVel) : vec2(0.0);
-  return vec3(uWindVel.x, 0.0, uWindVel.y) * VOL_WEATHER_MAP_KM + vec3(dir.x, 0.4, dir.y) * DENSITY_DETAIL_DRIFT;
+  return vec3(uWindVel.x, 0.0, uWindVel.y) * VOL_WEATHER_MAP_KM + vec3(dir.x, 0.4, dir.y) * DENSITY_DETAIL_DRIFT * uRpDriftK;
 }
 
 // Where the cloud now at distance d along rd was dt seconds ago, in viewport uv (x < 0 when behind the camera).
@@ -156,38 +170,47 @@ vec4 reprojectClip(vec4 p, vec4 centre, vec4 extent) {
   return m > 1.0 ? centre + v / m : p;
 }
 
-// The resolve pass for cloud-target pixel q (T11). This march's fresh samples sit at 2·b + uRpOffset for every
-// march-target texel b. Three estimates:
-//   spatial  q's own fresh sample if it has one, else the bilinear mix of the 2 or 4 fresh samples around it, each
-//            cloudy one also weighted by how close its depth is to the group's (bilateral);
-//   box      the min/max, in YCoCg + transmittance, of the fresh samples q is built from: the 3×3 around a fresh
-//            pixel; for the others, the ones the spatial estimate mixes, padded by REPROJECT_BOX_PAD × the 3×3 range;
+// The resolve pass for cloud-target pixel q (T11; any block edge P since T14). This march's fresh samples sit at
+// P·b + uRpOffset (+ the sub-pixel jitter) for every march-target texel b. Three estimates:
+//   spatial  q's own fresh sample if it has one, else the bilinear mix of the 2 or 4 fresh samples around it (f is a
+//            multiple of 1/P on each axis), each cloudy one also weighted by how close its depth is to the group's
+//            (bilateral on depth: cloud in front of cloud isn't mixed in);
+//   box      in YCoCg + transmittance; uRpClip 0 (T11, default): the min/max of the fresh samples q is built from
+//            (the 3×3 for a fresh pixel), padded by uRpPad × the 3×3 range; 1: μ ± uRpGamma·σ of the 3×3 fresh
+//            samples around the nearest one;
 //   history  the previous cloud target at q's reprojected position (Catmull-Rom), clipped toward the box's centre.
 // out = mix(spatial, clipped history, w) with w = 1 − |history − clipped| / τ (0 when the history is invalid or
-// outside the view); a fresh pixel caps w at 1 − α, so it still takes α of its own sample.
+// outside the view): where the clip rejects the history the spatial estimate replaces it. A fresh pixel caps w at
+// 1 − α, so it still takes α of its own sample.
 // Measured (T11 hand-off, "Checkerboard"): the dot lattice on wisps was reprojection lag (a fraction of a texel per
 // march, grown ~4/α times by the running mean), which a 3×3 box of samples two texels apart can't see; the box of
-// the nearest samples can. The history is Catmull-Rom, because bilinear re-blurs it by up to half a texel per march. A μ ± γσ box was worse than min/max: one cloudy sample among nine clear ones (a wisp)
-// lies ~2.7σ from the mean, so a variance box clips the wisp out of its own history.
+// the nearest samples can. The history is Catmull-Rom, because bilinear re-blurs it by up to half a texel per march.
 vec4 reprojectResolve(ivec2 q) {
+  int P = int(uRpBlock + 0.5);
+  float fP = float(P);
   ivec2 hi = textureSize(uRpMarch, 0) - 1;
-  // The four fresh samples around q are b0 + (0|1, 0|1), at bilinear weights (f is 0 or ½ on each axis).
+  // The four fresh samples around q are b0 + (0|1, 0|1), at bilinear weights.
   ivec2 rel = q - uRpOffset;
-  ivec2 b0 = ivec2(floor(vec2(rel) * 0.5));
-  vec2 f = vec2(rel - b0 * 2) * 0.5;
+  ivec2 b0 = ivec2(floor(vec2(rel) / fP));
+  vec2 f = vec2(rel - b0 * P) / fP;
   bool fresh = f == vec2(0.0);
+  ivec2 bn = b0 + ivec2(step(0.5, f));
   vec4 lo = vec4(1e9);
   vec4 up = vec4(-1e9);
   vec4 lo9 = vec4(1e9);
   vec4 up9 = vec4(-1e9);
+  vec4 m1 = vec4(0.0);
+  vec4 m2 = vec4(0.0);
   float maxD = 0.0;
   for (int dy = -1; dy <= 1; dy++) {
     for (int dx = -1; dx <= 1; dx++) {
       float d;
-      vec4 n = reprojectToYCoCg(reprojectUnpack(texelFetch(uRpMarch, clamp(b0 + ivec2(dx, dy), ivec2(0), hi), 0), d));
+      vec4 n = reprojectToYCoCg(reprojectUnpack(texelFetch(uRpMarch, clamp(bn + ivec2(dx, dy), ivec2(0), hi), 0), d));
       maxD = max(maxD, d);
       lo9 = min(lo9, n);
       up9 = max(up9, n);
+      m1 += n;
+      m2 += n * n;
     }
   }
   if (fresh) {
@@ -237,11 +260,24 @@ vec4 reprojectResolve(ivec2 q) {
   if (!reprojectInside(prev)) return spatial;
 
   vec4 h = reprojectToYCoCg(reprojectHistory(prev));
+  vec4 centre;
+  vec4 half_;
+  float yMax;
+  if (uRpClip > 0.5) {
+    vec4 mu = m1 / 9.0;
+    vec4 sigma = sqrt(max(m2 / 9.0 - mu * mu, vec4(0.0)));
+    centre = mu;
+    half_ = uRpGamma * sigma;
+    yMax = max(mu.x + half_.x, REPROJECT_LUMA_FLOOR);
+  } else {
+    centre = 0.5 * (lo + up);
+    half_ = 0.5 * (up - lo) + (fresh ? 0.0 : uRpPad) * 0.5 * (up9 - lo9);
+    yMax = max(up.x, REPROJECT_LUMA_FLOOR);
+  }
   // A grey cloud has no chroma: every sample's Co and Cg are ~0, so the box is flat there and the history's fp16
   // chroma noise alone would clip it to the centre in every channel. The floor keeps a flat dimension from deciding.
-  float yMax = max(up.x, REPROJECT_LUMA_FLOOR);
-  vec4 extent = max(0.5 * (up - lo) + (fresh ? 0.0 : REPROJECT_BOX_PAD) * 0.5 * (up9 - lo9), vec4(vec3(REPROJECT_EXTENT_FLOOR * yMax), REPROJECT_EXTENT_FLOOR_T));
-  vec4 hc = reprojectClip(h, 0.5 * (lo + up), extent);
+  vec4 extent = max(half_, vec4(vec3(REPROJECT_EXTENT_FLOOR * yMax), REPROJECT_EXTENT_FLOOR_T));
+  vec4 hc = reprojectClip(h, centre, extent);
   // How far the clip moved the history: transmittance as it is, radiance relative to the box's brightest.
   vec4 dv = abs(h - hc);
   float off = max(dv.w, length(dv.xyz) / yMax);
