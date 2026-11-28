@@ -1,24 +1,31 @@
 /**
- * The frame's passes (owner T7). Contract: CreatePipeline in types.ts; the GLSL side is reproject.glsl.ts.
+ * The frame's passes (owner T7; the temporal scheduling T14). Contract: CreatePipeline in types.ts; the GLSL side is
+ * reproject.glsl.ts. P = TIERS[tier].pattern (2 or 4), the march rate TIERS[tier].marchHz.
  *
- * At most MARCH_HZ times a second (time-based, on the real clock):
- *   1. march      a quarter of the cloud target (one pixel per 2×2 block, Bayer order) → `march` (RGBA32F, packed)
- *   2. resolve    the previous cloud target, reprojected with the wind and clamped, + the fresh samples → the next
- *                 one (RGBA16F at TIERS[tier].scale × the drawing buffer; ping-pong)
- *   3. background on every BG_EVERY-th march, the full-resolution caches: background(rd) (RGBA16F) and
+ * A march starts at most marchHz times a second (time-based, on the real clock) and is spread over `spread` frames
+ * (60 / marchHz on a 60 Hz display), then its resolve over as many, so no frame carries a whole one (T14):
+ *   1. march      one pixel per P×P block of the cloud target (Bayer order, a P² cycle), drawn in row strips into one
+ *                 of two march targets (RGBA32F, packed), every strip with the clock and field of the march's first
+ *                 frame, so the samples are one image at that time
+ *   2. resolve    the previous cloud target, reprojected with the wind and clipped, + the fresh samples → the next one
+ *                 (RGBA16F at TIERS[tier].scale × the drawing buffer; ping-pong, swapped after its last strip),
+ *                 while the other march target takes the next march's strips
+ *   3. background at BG_HZ, on a frame of its own: the full-resolution caches background(rd) (RGBA16F) and
  *                 displayColor of it (RGBA8). background() costs ~3.7 ms at 3840×2160, so it is cached; the stars
- *                 twinkle and the sun breathes at MARCH_HZ / BG_EVERY Hz.
- * Every frame (the only pass of a frame without a march; each render pass has a fixed GPU cost):
+ *                 twinkle and the sun breathes at BG_HZ.
+ *   A frame that redraws a stale shadow-map cascade (T12) or the background does nothing else: the strips wait.
+ * Every frame:
  *   4. composite  at full resolution: displayColor(cloud.rgb + cloud.a × background), the clouds upsampled
- *                 bilaterally and shifted by the wind since the last resolve; clear sky reads the display cache.
- * After a reset (start, resize, invalidate) the first frame marches all four offsets, fills both caches and draws
- * the velocity grid (the cloud field's screen motion, RG16F; only the wind and the camera change it).
+ *                 bilaterally and shifted by the wind since the displayed target's march time; clear sky reads the
+ *                 display cache.
+ * After a reset (start, resize, invalidate) the first frame marches and resolves every offset of the block at once,
+ * fills both caches and draws the velocity grid (the cloud field's screen motion, RG16F; only the wind and the camera
+ * change it).
  *
  * T11, out=layered: no full-resolution pass at all. The canvas this context draws is the cloud layer, its drawing
  * buffer at s_out × the full size (the browser stretches it), premultiplied over a second canvas, the background
  * layer (createBackgroundLayer, its own context at full resolution). Steps 3 and 4 become:
- *   3. background at s_out (linear RGBA16F, for the layered composite's b), and the background layer, on the frame
- *                 after every BG_EVERY-th march (not the march's own frame, so no frame pays for both)
+ *   3. background at s_out (linear RGBA16F, for the layered composite's b), and the background layer
  *   4. layered    every frame, at s_out: reprojectLayered (A = 1 − T, C = D(c + T·b) − T·D(b))
  */
 import { blueNoise } from "@/lib/sky/volumetric/noise";
@@ -40,28 +47,51 @@ import {
 
 export type { BackgroundLayer, PipelineOutput } from "./types";
 
-/** Re-march rate cap (Hz). */
+/** T7's re-march rate cap (Hz); the tiers' own rate is TIERS[tier].marchHz (T14). */
 export const MARCH_HZ = 15;
 /** Fresh-sample weight on its own pixel (the history keeps 1 − α). */
 export const HISTORY_ALPHA = 0.25;
 
 /**
- * α for the n-th march since a reset: a running mean while a pixel has fewer than 1 / HISTORY_ALPHA samples (each
- * pixel gets one every 4 marches), then HISTORY_ALPHA. Without it, the first second after a reset shows the 2×2
- * pattern of four single, differently jittered samples.
+ * α for the n-th march since a reset: a running mean while a pixel has fewer than 1 / α samples (each pixel gets
+ * one every `cycle` marches, the pattern's area), then α. Without it, the first second after a reset shows the block
+ * pattern of single, differently jittered samples.
  */
-export function historyAlpha(marchesSinceReset: number): number {
-  return Math.max(HISTORY_ALPHA, 1 / (Math.floor(marchesSinceReset / 4) + 1));
+export function historyAlpha(marchesSinceReset: number, cycle = 4, alpha = HISTORY_ALPHA): number {
+  return Math.max(alpha, 1 / (Math.floor(marchesSinceReset / cycle) + 1));
 }
-/** 2×2 Bayer order: each pixel of a block is marched once every four marches. */
+/** 2×2 order (T7): each pixel of a block is marched once every four marches. */
 export const BAYER_2X2: readonly (readonly [number, number])[] = [
   [0, 0],
   [1, 1],
   [0, 1],
   [1, 0],
 ];
-/** The background caches are redrawn on every this-many-th march. */
-export const BG_EVERY = 4;
+/**
+ * 4×4 Bayer order (T14): march k draws the pixel whose Bayer index is k, so every 4 marches cover a 2×2 lattice of
+ * the block, and the 16 together every pixel once.
+ */
+export const BAYER_4X4: readonly (readonly [number, number])[] = (() => {
+  const m = [
+    [0, 8, 2, 10],
+    [12, 4, 14, 6],
+    [3, 11, 1, 9],
+    [15, 7, 13, 5],
+  ];
+  const out: [number, number][] = [];
+  m.forEach((row, y) => row.forEach((k, x) => (out[k] = [x, y])));
+  return out;
+})();
+/** The block offset of march k for a pattern. */
+export const patternOffset = (pattern: 2 | 4, k: number): readonly [number, number] => (pattern === 4 ? BAYER_4X4 : BAYER_2X2)[k % (pattern * pattern)]!;
+/**
+ * The sub-pixel jitter (cloud-target px, in (−0.5, 0.5)) of march cycle k (T14): the GT's R2 sequence, so a pixel's
+ * running mean box-filters its texel instead of point-sampling the centre. Cycle 0 (a reset) is unjittered, so a
+ * reprojection-off reference (every frame a reset) stays the centre-sampled render T10 defined.
+ */
+export const marchJitter = (k: number): [number, number] => (k === 0 ? [0, 0] : [((0.5 + k * 0.7548776662) % 1) - 0.5, ((0.5 + k * 0.5698402909) % 1) - 0.5]);
+/** The background caches' refresh rate (Hz): T7's every 4th march at 15 Hz, now on its own clock (T14). */
+export const BG_HZ = 3.75;
 /** The velocity grid (cells across × down); the field is smooth, the composite samples it bilinearly. */
 const VEL_GRID: [number, number] = [64, 36];
 /** Slack (ms) so a 60 Hz display marches every 4th frame instead of alternating 3 and 5; the mean stays ≤ hz. */
@@ -73,10 +103,41 @@ const GT_UNIT = 13;
 type Unit = keyof typeof UNIT;
 const SAMPLER: Record<Unit, string> = { march: "uRpMarch", history: "uRpHistory", clouds: "uRpClouds", vel: "uRpVel", bg: "uRpBg", display: "uRpDisplay" };
 
-/** The cloud target's size for a drawing buffer and a tier scale (at least 2×2, even, so blocks tile it). */
-export function cloudTargetSize(width: number, height: number, scale: number): [number, number] {
-  const even = (n: number) => Math.max(2, 2 * Math.ceil((n * scale) / 2));
-  return [even(width), even(height)];
+/** The cloud target's size for a drawing buffer and a tier scale (at least one block, a multiple of it, so blocks tile it). */
+export function cloudTargetSize(width: number, height: number, scale: number, block = 2): [number, number] {
+  const fit = (n: number) => Math.max(block, block * Math.ceil((n * scale) / block));
+  return [fit(width), fit(height)];
+}
+
+/** T11's min/max clip-box pad (REPROJECT_BOX_PAD in reproject.glsl.ts). */
+const REPROJECT_BOX_PAD = 0.5;
+
+/**
+ * The temporal settings a pipeline runs (T14): the tier's pattern and march rate, T11's resolve, or a lab override
+ * from the page's query (TEMP, T14's comparison matrix, until LabState carries them; DECISIONS #247):
+ * `pattern=2|4`, `hz`, `alpha` (history α), `spread` (frames per march), `jit=1` (sub-pixel jitter), `clip=1` (the
+ * μ ± γσ box) and `gamma`, `pad` (the min/max box's pad), `driftk` (the detail drift's share of the velocity).
+ */
+export function temporalFor(tier: QualityTier): { pattern: 2 | 4; marchHz: number; alpha: number; spread: number; jitter: boolean; clip: number; gamma: number; pad: number; driftK: number } {
+  const t = { pattern: TIERS[tier].pattern, marchHz: TIERS[tier].marchHz, alpha: HISTORY_ALPHA, spread: 0, jitter: false, clip: 0, gamma: 1.25, pad: REPROJECT_BOX_PAD, driftK: 1 };
+  const q = typeof location === "undefined" ? null : new URLSearchParams(location.search);
+  const p = Number(q?.get("pattern"));
+  const hz = Number(q?.get("hz"));
+  const a = Number(q?.get("alpha"));
+  if (p === 2 || p === 4) t.pattern = p;
+  if (hz >= 1 && hz <= 240) t.marchHz = hz;
+  if (a > 0 && a <= 1) t.alpha = a;
+  const sp = Number(q?.get("spread"));
+  if (sp >= 1 && sp <= 8) t.spread = sp;
+  if (q?.get("jit") === "1") t.jitter = true;
+  if (q?.get("clip") === "1") t.clip = 1;
+  const g = Number(q?.get("gamma"));
+  if (g > 0 && g <= 4) t.gamma = g;
+  const pad = q?.get("pad");
+  if (pad !== null && pad !== undefined && Number(pad) >= 0) t.pad = Number(pad);
+  const dk = q?.get("driftk");
+  if (dk !== null && dk !== undefined && Number(dk) >= 0) t.driftK = Number(dk);
+  return t;
 }
 
 /** March scheduler: true at most `hz` times a second on average; after a stall it restarts instead of bursting. */
@@ -97,8 +158,8 @@ export function createMarchClock(hz: number) {
 
 const MARCH_MAIN = /* glsl */ `
 void main() {
-  ivec2 q = ivec2(gl_FragCoord.xy) * 2 + uRpOffset;
-  vec4 c = marchClouds(uCamPos, viewRay((vec2(q) + 0.5) / uResolution));
+  ivec2 q = ivec2(gl_FragCoord.xy) * int(uRpBlock + 0.5) + uRpOffset;
+  vec4 c = marchClouds(uCamPos, viewRay((vec2(q) + 0.5 + uRpJitter) / uResolution));
   outColor = reprojectPack(c, gCloudDist);
 }
 `;
@@ -276,10 +337,19 @@ export function createBackgroundLayer(canvas: HTMLCanvasElement, tier: QualityTi
 /** A render target; the canvas is { tex: null, fbo: null }. */
 type Target = { tex: WebGLTexture | null; fbo: WebGLFramebuffer | null; w: number; h: number };
 /** `display` exists in single mode only; in layered mode `bg` is at s_out. */
-type Targets = { march: Target; history: [Target, Target]; vel: Target; bg: Target; display: Target | null };
+type Targets = { march: [Target, Target]; history: [Target, Target]; vel: Target; bg: Target; display: Target | null };
 
-/** CloudPipeline plus invalidate() (now part of CloudPipeline, T11); kept as an alias for the renderer. */
-export type VolPipeline = CloudPipeline;
+/**
+ * T14: a march in flight. Its strips are drawn over `spread` frames (and then resolved over as many), all with the
+ * clock and field of the frame it started on, so its samples are one consistent image at `time`.
+ */
+type MarchJob = { k: number; offset: [number, number]; jitter: [number, number]; time: number; offset2d: [number, number]; buf: 0 | 1; strip: number; alpha: number };
+
+/**
+ * CloudPipeline plus (T14) tag(): what the last render drew besides its composite, e.g. "march", "march+bsm", "bg",
+ * "reset" or "" (the renderer files each frame's GPU time under it: __vol.passes).
+ */
+export type VolPipeline = CloudPipeline & { tag?(): string };
 
 /**
  * The frame's passes for a tier. `output` picks the single full-resolution composite (T7) or the layered output
@@ -292,14 +362,24 @@ export function createPipeline(gl: WebGL2RenderingContext, tier: QualityTier, ou
   const scale = output.scale ?? TIERS[tier].scale;
   const layered = output.mode === "layered";
   const sOut = output.sOut ?? scale;
+  const temporal = temporalFor(tier);
+  const P = temporal.pattern;
+  const cycle = P * P;
   let t: Targets | null = null;
   let full: [number, number] = [0, 0];
   let valid = false;
   let marches = 0;
   let sinceReset = 0;
   let resolvedAt = 0;
-  let bgNext = false;
-  const clock = createMarchClock(MARCH_HZ);
+  let tag = "";
+  // T14: frames a march (and then its resolve) is spread over, so no frame carries a whole one: a march every
+  // `spread` frames on a 60 Hz display at the tier's rate.
+  const spread = temporal.spread || Math.max(1, Math.round(60 / temporal.marchHz));
+  let marching: MarchJob | null = null;
+  let resolving: MarchJob | null = null;
+  let buf: 0 | 1 = 0;
+  const clock = createMarchClock(temporal.marchHz);
+  const bgClock = createMarchClock(BG_HZ);
   const locs = new Map<WebGLProgram, Map<string, WebGLUniformLocation | null>>();
 
   const target = (w: number, h: number, internal: number, filter: number): Target => {
@@ -321,7 +401,7 @@ export function createPipeline(gl: WebGL2RenderingContext, tier: QualityTier, ou
   };
   const freeAll = () => {
     if (!t) return;
-    for (const x of [t.march, ...t.history, t.vel, t.bg, ...(t.display ? [t.display] : [])]) {
+    for (const x of [...t.march, ...t.history, t.vel, t.bg, ...(t.display ? [t.display] : [])]) {
       gl.deleteTexture(x.tex);
       gl.deleteFramebuffer(x.fbo);
     }
@@ -332,7 +412,7 @@ export function createPipeline(gl: WebGL2RenderingContext, tier: QualityTier, ou
     if (t && full[0] === width && full[1] === height) return;
     freeAll();
     full = [width, height];
-    const [cw, ch] = cloudTargetSize(width, height, scale);
+    const [cw, ch] = cloudTargetSize(width, height, scale, P);
     const [ow, oh] = layered ? layeredSize(width, height, sOut) : [width, height];
     if (layered) {
       // The cloud canvas is this context's own; the renderer leaves its size to the pipeline in layered mode.
@@ -344,7 +424,7 @@ export function createPipeline(gl: WebGL2RenderingContext, tier: QualityTier, ou
       background?.resize(width, height);
     }
     t = {
-      march: target(cw / 2, ch / 2, gl.RGBA32F, gl.NEAREST),
+      march: [target(cw / P, ch / P, gl.RGBA32F, gl.NEAREST), target(cw / P, ch / P, gl.RGBA32F, gl.NEAREST)],
       history: [target(cw, ch, gl.RGBA16F, gl.LINEAR), target(cw, ch, gl.RGBA16F, gl.LINEAR)],
       vel: target(VEL_GRID[0], VEL_GRID[1], gl.RG16F, gl.LINEAR),
       bg: target(ow, oh, gl.RGBA16F, gl.NEAREST),
@@ -365,14 +445,16 @@ export function createPipeline(gl: WebGL2RenderingContext, tier: QualityTier, ou
    * pass's own target gets a stand-in, so no pass has a feedback loop. Every pass overwrites its whole target, so
    * it clears first: a tile-based GPU then never loads the old contents.
    */
-  const pass = (ctx: PassContext, key: string, main: string, out: Target, u: Record<string, number | [number, number]> = {}, overrides: Partial<CloudUniforms> = {}, extra?: (p: WebGLProgram) => void) => {
+  // The march buffer the resolve reads (T14: double-buffered, one is marched while the other is resolved).
+  let marchRead: 0 | 1 = 0;
+  const pass = (ctx: PassContext, key: string, main: string, out: Target, u: Record<string, number | [number, number] | Float32Array> = {}, overrides: Partial<CloudUniforms> = {}, extra?: (p: WebGLProgram) => void) => {
     const p = ctx.program(key, main);
     gl.bindFramebuffer(gl.FRAMEBUFFER, out.fbo);
     gl.viewport(0, 0, out.w, out.h);
     gl.clear(gl.COLOR_BUFFER_BIT);
     ctx.apply(p, { uResolution: [out.w, out.h], ...overrides });
     const x = t!;
-    const tex: Record<Unit, WebGLTexture | null> = { march: x.march.tex, history: x.history[0].tex, clouds: x.history[0].tex, vel: x.vel.tex, bg: x.bg.tex, display: x.display?.tex ?? null };
+    const tex: Record<Unit, WebGLTexture | null> = { march: x.march[marchRead].tex, history: x.history[0].tex, clouds: x.history[0].tex, vel: x.vel.tex, bg: x.bg.tex, display: x.display?.tex ?? null };
     const standIn = out.tex === x.history[1].tex ? x.history[0].tex : x.history[1].tex;
     for (const k of Object.keys(UNIT) as Unit[]) {
       gl.activeTexture(gl.TEXTURE0 + UNIT[k]);
@@ -383,33 +465,67 @@ export function createPipeline(gl: WebGL2RenderingContext, tier: QualityTier, ou
     for (const [name, v] of Object.entries(u)) {
       const l = loc(p, name);
       if (!l) continue;
-      if (Array.isArray(v)) gl.uniform2i(l, v[0], v[1]);
+      if (v instanceof Float32Array) gl.uniform2fv(l, v);
+      else if (Array.isArray(v)) gl.uniform2i(l, v[0], v[1]);
       else gl.uniform1f(l, v);
     }
     extra?.(p);
     ctx.fullscreen();
   };
 
-  const marchAndResolve = (ctx: PassContext) => {
-    const [prev, next] = t!.history;
-    const [ox, oy] = BAYER_2X2[marches % 4]!;
-    const offset: [number, number] = [ox, oy];
-    // blueNoise() is indexed by the march target's pixel, so the four pixels of a block share its base value. uFrame
-    // advances once per 4-march cycle: each pixel then sees the golden-ratio sequence once per update, and no pixel
-    // of a block is biased against the others (a per-march uFrame leaves a 2×2 checker on thin cloud).
-    // uResolution is the cloud target's.
-    pass(ctx, "march", MARCH_MAIN, t!.march, { uRpOffset: offset }, { uResolution: [prev.w, prev.h], uFrame: Math.floor(marches / 4) }, (p) => bsm.bind(p, ctx));
-    pass(ctx, "resolve", RESOLVE_MAIN, next, {
-      uRpOffset: offset,
-      uRpDt: valid ? Math.max(0, ctx.frame.time - resolvedAt) : 0,
-      uRpValid: valid ? 1 : 0,
-      uRpAlpha: historyAlpha(sinceReset),
-    });
-    t!.history = [next, prev];
-    valid = true;
+  /** Rows [y0, y1) of strip i of n over h rows. */
+  const rows = (h: number, i: number, n: number): [number, number] => [Math.floor((i * h) / n), Math.floor(((i + 1) * h) / n)];
+  const scissor = (y: [number, number] | null, w: number) => {
+    if (!y) return gl.disable(gl.SCISSOR_TEST);
+    gl.enable(gl.SCISSOR_TEST);
+    gl.scissor(0, y[0], w, y[1] - y[0]);
+  };
+  const newJob = (ctx: PassContext, jitter: boolean): MarchJob => {
+    const k = Math.floor(marches / cycle);
+    const [ox, oy] = patternOffset(P, marches);
+    const job: MarchJob = { k, offset: [ox, oy], jitter: jitter ? marchJitter(k) : [0, 0], time: ctx.frame.time, offset2d: [ctx.weather.offset[0], ctx.weather.offset[1]], buf, strip: 0, alpha: historyAlpha(sinceReset, cycle, temporal.alpha) };
+    buf = buf === 0 ? 1 : 0;
     marches++;
     sinceReset++;
-    resolvedAt = ctx.frame.time;
+    return job;
+  };
+  const block = (j: MarchJob) => ({ uRpOffset: j.offset, uRpBlock: P, uRpJitter: new Float32Array(j.jitter) });
+  /**
+   * Strip `strip` of `of` of a march: one pixel per P×P block. blueNoise() is indexed by the march target's pixel,
+   * so the pixels of a block share its base value; uFrame advances once per cycle, so each pixel sees the
+   * golden-ratio sequence once per update and no pixel of a block is biased against the others (a per-march uFrame
+   * leaves a 2×2 checker on thin cloud). The sub-pixel jitter (T14) follows the cycle too. The clock and the field
+   * are the job's (T14), uResolution the cloud target's.
+   */
+  const marchStrip = (ctx: PassContext, j: MarchJob, strip: number, of: number) => {
+    const m = t!.march[j.buf];
+    const [cw, ch] = [t!.history[0].w, t!.history[0].h];
+    scissor(of > 1 ? rows(m.h, strip, of) : null, m.w);
+    const wx = ctx.weather;
+    const snap = { ...ctx, weather: { ...wx, offset: j.offset2d, velocity: wx.velocity, texture: wx.texture } as typeof wx };
+    pass(ctx, "march", MARCH_MAIN, m, block(j), { uResolution: [cw, ch], uFrame: j.k, uTime: j.time, uWeatherOffset: j.offset2d }, (p) => bsm.bind(p, snap));
+    scissor(null, 0);
+  };
+  /** Strip `strip` of `of` of a march's resolve into the next cloud target; the last one swaps it in. */
+  const resolveStrip = (ctx: PassContext, j: MarchJob, strip: number, of: number) => {
+    const [prev, next] = t!.history;
+    marchRead = j.buf;
+    scissor(of > 1 ? rows(next.h, strip, of) : null, next.w);
+    pass(ctx, "resolve", RESOLVE_MAIN, next, {
+      ...block(j),
+      uRpDt: valid ? Math.max(0, j.time - resolvedAt) : 0,
+      uRpValid: valid ? 1 : 0,
+      uRpAlpha: j.alpha,
+      uRpClip: temporal.clip,
+      uRpGamma: temporal.gamma,
+      uRpPad: temporal.pad,
+      uRpDriftK: temporal.driftK,
+    });
+    scissor(null, 0);
+    if (strip < of - 1) return;
+    t!.history = [next, prev];
+    valid = true;
+    resolvedAt = j.time;
   };
 
   return {
@@ -417,22 +533,63 @@ export function createPipeline(gl: WebGL2RenderingContext, tier: QualityTier, ou
     invalidate() {
       valid = false;
     },
+    tag: () => tag,
     render(ctx) {
       resize(ctx.width, ctx.height);
       const reset = !valid;
+      const parts: string[] = [];
+      let swapped = false;
       if (reset) {
-        // A complete first image: every stale shadow cascade, then all four offsets, each replacing what it covers.
+        // A complete first image: every stale shadow cascade, then every offset of the block, each replacing what it
+        // covers, unjittered (a reprojection-off reference is a reset every frame), in one frame.
         bsm.update(ctx, true);
         clock.reset();
+        bgClock.reset();
+        bgClock.due(ctx.frame.nowMs);
+        marching = resolving = null;
+        marches -= marches % cycle;
         sinceReset = 0;
-        for (let i = 0; i < 4; i++) marchAndResolve(ctx);
+        for (let i = 0; i < cycle; i++) {
+          const j = newJob(ctx, false);
+          marchStrip(ctx, j, 0, 1);
+          resolveStrip(ctx, j, 0, 1);
+        }
+        parts.push("reset");
+        swapped = true;
       }
-      const marched = clock.due(ctx.frame.nowMs) && !reset;
-      if (marched) marchAndResolve(ctx);
-      // At most one stale shadow cascade, and never on a march frame (T12).
-      else if (!reset) bsm.update(ctx, false);
-      if (reset) pass(ctx, "velocity", VELOCITY_MAIN, t!.vel);
-      const bgDue = marched && marches % BG_EVERY === 0;
+      // One kind of heavy work per frame (T14): a stale shadow cascade (T12: never with a march), else the background
+      // refresh (time-based), else the march and resolve strips. A paused job resumes on the next frame.
+      const bsmNow = !reset && bsm.update(ctx, false);
+      const bgDue = !reset && !bsmNow && bgClock.due(ctx.frame.nowMs);
+      if (bsmNow) parts.push("bsm");
+      if (bgDue) parts.push("bg");
+      if (!reset && !bsmNow && !bgDue) {
+        if (!marching && clock.due(ctx.frame.nowMs)) marching = newJob(ctx, temporal.jitter);
+        if (resolving) {
+          resolveStrip(ctx, resolving, resolving.strip, spread);
+          if (++resolving.strip >= spread) {
+            resolving = null;
+            swapped = true;
+          }
+          parts.push("resolve");
+        }
+        if (marching) {
+          marchStrip(ctx, marching, marching.strip, spread);
+          parts.push("march");
+          if (++marching.strip >= spread) {
+            // Its resolve starts next frame (the previous one has had as many frames and is done).
+            if (resolving) {
+              for (let i = resolving.strip; i < spread; i++) resolveStrip(ctx, resolving, i, spread);
+              swapped = true;
+            }
+            resolving = { ...marching, strip: 0 };
+            marching = null;
+          }
+        }
+      }
+      const marched = swapped;
+      tag = parts.join("+");
+      if (reset) pass(ctx, "velocity", VELOCITY_MAIN, t!.vel, { uRpDriftK: temporal.driftK });
       const dt = { uRpDt: Math.max(0, ctx.frame.time - resolvedAt) };
       if (!layered) {
         if (reset || bgDue) {
@@ -444,9 +601,8 @@ export function createPipeline(gl: WebGL2RenderingContext, tier: QualityTier, ou
         pass(ctx, "composite", COMPOSITE_MAIN, { tex: null, fbo: null, w: ctx.width, h: ctx.height }, dt);
         return;
       }
-      // Layered: the background refresh waits for the frame after the march, so no frame pays for both.
-      const bgNow = reset || bgNext;
-      bgNext = bgDue;
+      // Layered: a background frame draws no strips, so no frame pays for both.
+      const bgNow = reset || bgDue;
       if (bgNow) pass(ctx, "background", BACKGROUND_MAIN, t!.bg);
       background?.present(bgNow);
       if (output.hold && !reset && !marched && !bgNow) return;
@@ -552,20 +708,26 @@ function createBsm(gl: WebGL2RenderingContext, tier: QualityTier) {
   };
 
   return {
-    /** Draws stale cascades: every one (`all`, after a reset) or at most one, the stalest first (near first). */
-    update(ctx: PassContext, all: boolean) {
+    /**
+     * Draws stale cascades: every one (`all`, after a reset) or at most one, the stalest first (near first). Returns
+     * whether it drew any (T14: the frame's tag).
+     */
+    update(ctx: PassContext, all: boolean): boolean {
       if (started < 0) started = ctx.frame.nowMs;
       lastNow = ctx.frame.nowMs;
       const u = ctx.uniforms;
-      if (!u) return;
+      if (!u) return false;
       const light = bsmKeyLight(u);
-      if (light[1] < BSM_MIN_LY) return;
+      if (light[1] < BSM_MIN_LY) return false;
+      let drew = false;
       for (let c = 0; c < 3; c++) {
         if (!bsmStale(drawn[c]!, light, ctx.weather.offset, (2 * BSM_EXTENT_KM[c]!) / n, GEOMETRY_MAP_KM)) continue;
         draw(ctx, c, light);
+        drew = true;
         if (!all) break;
       }
       if (typeof window !== "undefined" && window.__vol) window.__vol.bsm = { draws: [...draws], seconds: (lastNow - started) / 1000 };
+      return drew;
     },
     /** Binds the atlas and sets the lookup's uniforms on a program that reads it (the march). */
     bind(p: WebGLProgram, ctx: PassContext) {

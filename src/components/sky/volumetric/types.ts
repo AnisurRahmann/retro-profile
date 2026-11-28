@@ -18,6 +18,12 @@ export type TierConstants = {
   bsmSize: 512 | 256;
   /** Cloud render target size as a fraction of the drawing buffer (CSS px × DPR). */
   scale: number;
+  /**
+   * T14, the temporal reuse: each march draws one pixel of every pattern × pattern block of the cloud target (Bayer
+   * order, a pattern² march cycle), at most marchHz times a second (60: every frame of a 60 Hz display).
+   */
+  pattern: 2 | 4;
+  marchHz: number;
   /** SHAPE noise edge length (texels). */
   shapeSize: 64 | 128;
   /** DETAIL noise edge length (texels). */
@@ -25,9 +31,9 @@ export type TierConstants = {
 };
 
 export const TIERS: Record<QualityTier, TierConstants> = {
-  high: { steps: 192, lightSteps: 3, bsmSize: 512, scale: 0.35, shapeSize: 128, detailSize: 32 },
-  medium: { steps: 128, lightSteps: 3, bsmSize: 256, scale: 0.3, shapeSize: 64, detailSize: 32 },
-  low: { steps: 96, lightSteps: 3, bsmSize: 256, scale: 0.25, shapeSize: 64, detailSize: 32 },
+  high: { steps: 192, lightSteps: 3, bsmSize: 512, scale: 0.35, pattern: 4, marchHz: 15, shapeSize: 128, detailSize: 32 },
+  medium: { steps: 128, lightSteps: 3, bsmSize: 256, scale: 0.3, pattern: 4, marchHz: 15, shapeSize: 64, detailSize: 32 },
+  low: { steps: 96, lightSteps: 3, bsmSize: 256, scale: 0.25, pattern: 4, marchHz: 15, shapeSize: 64, detailSize: 32 },
 };
 
 /** Frame-time targets (ms of GPU per frame) the lab must meet (T7 measures them with pnpm lab:gpu). */
@@ -580,6 +586,18 @@ export type VolDebug = {
   bsm?: { draws: number[]; seconds: number };
   /** T12, gt=1: completed sweeps, the last sweep's wall time (ms), frames per sweep and tiles per frame. */
   gt?: { sweeps: number; sweepMs: number; frames: number; tilesPerFrame: number; tile: number; progress?: number };
+  /**
+   * T14: GPU ms per frame by what the frame drew besides its composite (the pipeline's tag: "march", "march+bsm",
+   * "bsm", "bg", "reset", "" …) over the last 600 measured frames: frames, mean, max. Shares and the 8 ms cap.
+   */
+  passes?: Record<string, { n: number; ms: number; max: number }>;
+  /** T14: the slowest measured frame of those, resets excluded. */
+  gpuFrameMaxMs?: number;
+  /**
+   * T14, the lab's measurement hook: freeze the clock without dropping the history, pause drawing (the canvas keeps
+   * its last frame), move the clock and the field by `seek` s, restart the history, or restart `passes`.
+   */
+  control?: (c: { freeze?: boolean; pause?: boolean; seek?: number; invalidate?: boolean; resetStats?: boolean }) => void;
 };
 
 declare global {

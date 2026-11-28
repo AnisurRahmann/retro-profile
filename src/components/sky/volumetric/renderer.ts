@@ -43,6 +43,8 @@ const TIMES_KEPT = 120;
 const GPU_MEAN_FRAMES = 60;
 /** Queries in flight; enough that every frame is measured while results come back a few frames late. */
 const MAX_PENDING_QUERIES = 8;
+/** T14: measured frames kept for __vol.passes (GPU ms by what the frame drew) and __vol.gpuFrameMaxMs. */
+const PASS_FRAMES = 600;
 const CELL_REFRESH_MS = 1000;
 
 function compile(gl: WebGL2RenderingContext, type: number, src: string): WebGLShader {
@@ -335,9 +337,11 @@ export async function startRenderer(canvas: HTMLCanvasElement, initial: LabState
 
   const listeners = new Set<(t: FrameTime) => void>();
   const times: FrameTime[] = [];
-  const pending: WebGLQuery[] = [];
+  const pending: { q: WebGLQuery; tag: string }[] = [];
   let lastGpu: number | null = null;
   const gpuWindow: number[] = [];
+  // T14: every measured frame's GPU time with the pipeline's tag for it (what it drew besides the composite).
+  const tagged: { tag: string; ms: number }[] = [];
   const debug: VolDebug = {
     frames: 0,
     ready: false,
@@ -354,6 +358,20 @@ export async function startRenderer(canvas: HTMLCanvasElement, initial: LabState
   };
   window.__vol = debug;
   console.info(`[vol] tier ${tier}, noise ${noise.genMs.toFixed(1)} ms`);
+  // T14, the lab's measurement hook (ghosting and lag): freeze the clock without dropping the history, stop drawing
+  // (the canvas keeps its last frame), move the clock and the field by `seek` seconds, or restart the history.
+  let paused = false;
+  let seek = 0;
+  debug.control = (c) => {
+    if (c.freeze !== undefined) debug.state = state = { ...state, freeze: c.freeze };
+    if (c.pause !== undefined) paused = c.pause;
+    if (c.seek) seek += c.seek;
+    if (c.resetStats) tagged.length = 0;
+    if (c.invalidate) {
+      pipeline.invalidate();
+      review.reset();
+    }
+  };
 
   let mounted: { name: string; unmount: (() => void) | null } | null = null;
   const syncDebugMount = () => {
@@ -394,8 +412,10 @@ export async function startRenderer(canvas: HTMLCanvasElement, initial: LabState
     raf = requestAnimationFrame(frame);
     const t0 = performance.now();
     const rafMs = now - last;
-    const dt = state.freeze ? 0 : Math.min(0.1, rafMs / 1000);
+    const dt = (state.freeze ? 0 : Math.min(0.1, rafMs / 1000)) + seek;
+    seek = 0;
     last = now;
+    if (paused) return;
     time += dt;
     weather!.update(dt);
     if (now - lastCell > CELL_REFRESH_MS) {
@@ -406,12 +426,14 @@ export async function startRenderer(canvas: HTMLCanvasElement, initial: LabState
     uniforms = uniformsFor(scene, state, weather!, info, width, height);
 
     // GPU time: one query per frame, read back when the result is available (a few frames later).
-    while (timer && pending.length && gl.getQueryParameter(pending[0]!, gl.QUERY_RESULT_AVAILABLE)) {
-      const q = pending.shift()!;
+    while (timer && pending.length && gl.getQueryParameter(pending[0]!.q, gl.QUERY_RESULT_AVAILABLE)) {
+      const { q, tag } = pending.shift()!;
       if (!gl.getParameter(timer.GPU_DISJOINT_EXT)) {
         lastGpu = gl.getQueryParameter(q, gl.QUERY_RESULT) / 1e6;
         gpuWindow.push(lastGpu);
         if (gpuWindow.length > GPU_MEAN_FRAMES) gpuWindow.shift();
+        tagged.push({ tag, ms: lastGpu });
+        if (tagged.length > PASS_FRAMES) tagged.shift();
       }
       gl.deleteQuery(q);
     }
@@ -436,7 +458,7 @@ export async function startRenderer(canvas: HTMLCanvasElement, initial: LabState
     } finally {
       if (q) {
         gl.endQuery(timer!.TIME_ELAPSED_EXT);
-        pending.push(q);
+        pending.push({ q, tag: debugView(state.debug) ? "debug" : (pipeline.tag?.() ?? "") });
       }
     }
 
@@ -447,6 +469,20 @@ export async function startRenderer(canvas: HTMLCanvasElement, initial: LabState
     debug.ready = true;
     debug.accumReady = review.ready(state);
     debug.gpuMs = gpuWindow.length ? gpuWindow.reduce((a, b) => a + b, 0) / gpuWindow.length : null;
+    if (debug.frames % 30 === 0 && tagged.length) {
+      const passes: NonNullable<VolDebug["passes"]> = {};
+      let max = 0;
+      for (const { tag, ms } of tagged) {
+        const p = (passes[tag] ??= { n: 0, ms: 0, max: 0 });
+        p.n++;
+        p.ms += ms;
+        p.max = Math.max(p.max, ms);
+        if (tag !== "reset") max = Math.max(max, ms);
+      }
+      for (const p of Object.values(passes)) p.ms /= p.n;
+      debug.passes = passes;
+      debug.gpuFrameMaxMs = max;
+    }
     if (bgLayer) ({ gpuMs: debug.bgGpuMs, drawMs: debug.bgDrawMs } = bgLayer.stats());
     listeners.forEach((cb) => cb(ft));
     // The governor watches the frame time the viewer gets (the rAF interval). Per-frame GPU time is bimodal with the
@@ -485,6 +521,7 @@ export async function startRenderer(canvas: HTMLCanvasElement, initial: LabState
       weather!.setParams(weatherParams());
       // A new scene: drop the reprojection history and refill the background caches (T7).
       pipeline.invalidate();
+      tagged.length = 0;
       if (next.tier !== prevTier) {
         governor = createTierGovernor(resolveTier(next.tier, { coarsePointer: coarse }), next.tier === "auto");
         void rebuildForTier(resolveTier(next.tier, { coarsePointer: coarse }));
@@ -510,7 +547,7 @@ export async function startRenderer(canvas: HTMLCanvasElement, initial: LabState
       noise.dispose();
       weather!.dispose();
       programs.forEach((p) => gl.deleteProgram(p));
-      pending.forEach((x) => gl.deleteQuery(x));
+      pending.forEach((x) => gl.deleteQuery(x.q));
     },
   };
 }
