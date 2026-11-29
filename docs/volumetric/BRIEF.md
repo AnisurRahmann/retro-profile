@@ -97,15 +97,21 @@ tier's (§5); `debug=bsm` shows the shadow-map atlas and `debug=basealt` the bas
 
 ## 5. Renderer spec
 
-**Noise (T1).** Generate the noise on the GPU at startup into 3D textures, once per session (and again on a tier
-change).
+**Noise (T1, one size since T15).** Generate the noise on the GPU at startup into 3D textures, once per context.
 
-- **SHAPE:** 64³ (128³ on the high tier), RGBA8. R is Perlin-Worley (Perlin fbm remapped by inverted Worley). GBA are
-  inverted Worley fbm at three rising frequencies.
+- **One size on every tier** (`NOISE_SIZE`, T15 #260): every tier draws the same field as the ground truth (M3 #252:
+  medium and low's 64³ SHAPE drew other clouds). ≈ 9.74 MB with mip chains on every tier (SHAPE 9.59, DETAIL 0.15,
+  BLUE 4 KB).
+- **Format: RGBA8, LINEAR + mips.** T15 measured RGBA16F and manual trilinear filtering against RGBA8: 0.07% and
+  0.03% mean ΔL, no change to the streak metric (the streaks were the GT's march, not the noise, #256). 16F would
+  double the memory for nothing.
+- **SHAPE:** 128³, RGBA8. R is Perlin-Worley (Perlin fbm remapped by inverted Worley). GBA are inverted Worley fbm at
+  three rising frequencies.
 - **DETAIL:** 32³, RGB inverted Worley fbm at three frequencies.
 - Every channel tiles seamlessly in x, y and z.
 - **BLUE:** a 64×64 blue-noise 2D texture (R8, NEAREST, REPEAT).
-- Generation must take under 150 ms.
+- Generation must take under 150 ms: 57–102 ms on the M2 desktop; 108 ms cold, 73 ms warm in mobile emulation (4×
+  CPU throttle, desktop GPU; T15).
 
 **Weather map (T2).** 2D, 128×128 RGBA8, LINEAR, REPEAT.
 
@@ -137,8 +143,15 @@ change).
 - Coverage filter and shape-altering function: heightScale = 1 − (2·h^0.35 − 1)², `density = remapClamped(mix(weather,
   1, 0.6), factor, factor + 0.6)` with takram's coverage 0.4 for broken skies → 0.9 as the scene's coverage goes 0.6 →
   0.95. Linear profile 0.75·h + 0.25. σ = 1000 × 0.2 × profile km⁻¹ (≤ 200).
-- Shape as inverse erosion (SHAPE R remapped by its low fbm, 10 km tile; T10's stratus tile kept); DETAIL modifier
-  (detail⁶ → 1 − detail by height, 0.32 km tile) with T10's footprint LOD fade to the mean (2 → 4 km).
+- **Scales (T15 #258, takram's):** SHAPE tiles every 3.33 km (`DENSITY_SHAPE_KM`, takram's 0.0003/m), DETAIL every
+  0.167 km (`DENSITY_DETAIL_KM`, 0.006/m). The stratus deck keeps its own 10 km tile (`DENSITY_STRATUS_BIG_KM`, 3.2 km
+  rotated cells, the far fade), mixed in by type: `mix(deck, cumulus, smoothstep(0, 0.5, type))`, so C is unchanged.
+- **Coverage gate (T15 #259):** a 3.33 km tile repeats visibly from below, so `densityMacro` reads SHAPE's low octaves
+  once more at 6.1 km, rotated 30°, and scales the weather map's coverage by `smoothstep(0.3, 0.55, macro) × 2` where
+  the type is cumulus (fading out over R 0.8–0.95, so the forced `cloudAtSun=1` cell stays solid). cov 0.38 → 0.388
+  of the zenith covered (M3: 0.20).
+- Shape as inverse erosion (SHAPE R remapped by its low fbm); DETAIL modifier (detail⁶ → 1 − detail by height) with
+  T10's footprint LOD fade to the mean (2 → 4 km).
 - Layer depths: stratus 0.6 km, cumulus 2.5 km, cumulonimbus 8.5 km, base 1.5 km moved by the weather map's A.
 - DETAIL evolves slowly with `uTime`. Precipitation darkens the base (the hook stays for later).
 
@@ -157,19 +170,34 @@ change).
   the shadow map's optical depth beyond it. There is no long light march in the real-time path.
 - Multiple scattering: Wrenninge octaves (8; a = b = c = 0.5) on the total τ. Phase: dual-lobe Henyey–Greenstein (g 0.8
   and −0.2, mixed 0.5), attenuated per octave. Beer-powder × (1 − 0.8 e^(−σ × 0.15 km)).
-- Sky light: E_sky from our gradient (5 directions, once per ray) × (0.5 + 0.5·h); ground bounce (albedo 0.3, a
-  2-step march to the base). The two-stream diffuse term for stratus only.
+- **Directional sky light (T16, #266–#267):** the sky's radiance (`skyGradient` exactly: gradient, glow, the anti-sun
+  horizon, the sun's and moon's aureole; 0 below the horizon) is projected on the CPU (`sky-sh.ts`, 1024 Fibonacci
+  directions) into 9 RGB L2 spherical harmonics, convolved with the clamped cosine, as `uSkySH0..8`. Recomputed on
+  `setState`, otherwise at most once a minute. The shader evaluates E(n_eff) with n_eff = normalize(up·h + (−rd)(1 −
+  h)), and the sky term is E(n_eff)/π × 0.25 (`LIGHTING_SKY_SCALE`, takram's 1/4π) × (0.5 + 0.5·h). Ground bounce
+  E(up) (albedo 0.3, a 2-step march to the base). CPU port against the GPU sky: mean |Δ| 0.5–0.8%.
+- **The anti-sun horizon (T16, #269):** with the dusk glow (sun −8° → 10°) the gradient's horizon cools away from the
+  sun, so B's shaded sides read blue-grey to violet-grey instead of the glow's orange. At dusk the haze takes the
+  horizon colour at the ray's own elevation.
+- **Overcast calibration (T16, #271):** the stratus two-stream diffuse term carries the CIE standard overcast limb,
+  (1 + 2 sin el)/3 (`LIGHTING_DIFFUSE_LIMB` 1.0). C's 10–20° band ÷ zenith reads 0.57 in real time (0.64 in the GT;
+  CIE itself 0.51); C's zenith is 1.18× A's clear horizon on screen. No exposure change.
+- **Fireflies (T16, #272):** the short light march's τ is floored at 0.9 × the shadow map's whole-path τ
+  (`LIGHTING_TAU_FLOOR`): 0 px over 1.1 × the GT's p99.9 on C (was 646).
 - Sun colour by elevation (`uSunColor`). Haze/aerial perspective e^(−d / 16 km) toward the horizon colour of the ray's
   azimuth.
 - Output: premultiplied colour, plus transmittance.
 
-**Ground truth (T12, `gt=1`, `VOL_GT`).** The same density, phase, octaves, powder, sky and ground light, sampled by
-brute force: primary steps of 10 m wherever a step's τ would pass 0.05 (≤ 100 m in thin cloud and air, ≤ 4000
-iterations); light marched to the top of the layer (128 steps of ≤ 25 m, to τ 300) and to the ground, no shadow map;
-fresh jitter and an R2 sub-pixel offset each sweep. `createGtPipeline` draws scissored 4×4 tiles in fenced batches of
-60–120 ms; the reference is the mean of 64 whole sweeps (`__vol.accumReady`). On an M2 at 1440×900 DPR 1: A 1 h 43 min,
-A-away 1 h 20 min, C 35 min; B loses its WebGL context (macOS times out a command buffer) and has no ground truth.
-The ground truth defines the approximation error; photos (`lab:refs`) define the model error.
+**Ground truth (T12, rebuilt T15; `gt=1`, `VOL_GT`, `gt.ts`).** The same density, phase, octaves, powder, sky and
+ground light, sampled by brute force: primary steps of 10 m inside the shape's support (or half a pixel's footprint at
+the sample's distance, if longer, each step's length jittered 0.5–1.5×: `MARCH_GT_FOOT`), a golden-ratio stratified
+coarse step in empty air (T15 #256: T12's doubling step drew contour lines on lit flanks, in the GT only), ≤ 8000
+iterations; light marched to the top of the layer (to τ 300) and to the ground, no shadow map; fresh jitter and an R2
+sub-pixel offset each sweep. `createGtPipeline` (`gt.ts`) draws adaptive tiles, one per animation frame, each in its
+own timer query plus a fence: a tile starts at 128², halves while its draw is over 50 ms and doubles under 10 ms.
+The reference is the mean of 64 whole sweeps (`__vol.accumReady`); `pnpm lab:gt` renders and files them (§11).
+Times at 1440×900 DPR 1 (M4, `lab:gt`, M2): A 5 min 42 s, A-away 5 min 32 s, C 1 min 53 s. B loses its WebGL context
+near its 3.4° sun on every tile size (M4: after 8.6 s) and has no ground truth. The ground truth defines the approximation error; photos (`lab:refs`) define the model error.
 
 **Background (T5), in the same pass, before the clouds.**
 
@@ -181,30 +209,48 @@ The ground truth defines the approximation error; photos (`lab:refs`) define the
 - Port the look of `src/components/sky/bodies.ts` and `particles.ts`.
 - Clouds composite over all of this with their transmittance: `final = cloud.rgb + cloud.a × background`.
 
-**Performance (T7, T11, T14).**
+**Performance (T7, T11, T14, T18).**
 
 - Clouds render into an RGBA16F target at 0.35 / 0.3 / 0.25 × the drawing buffer (high / medium / low), sized to a
   multiple of the block.
-- **4×4 temporal reuse (T14), every tier** (`TIERS[tier].pattern` 4; 2 keeps T7's 2×2 lattice, selectable): each march
-  draws one pixel of every 4×4 block, in Bayer order, so a pixel is fresh once per 16 marches. History is reprojected
+- **Temporal reuse** (`TIERS[tier].pattern`): **2×2 on high** (T18 #290–#291: the crispest outlines, 2.83 CSS px
+  against 4×4's 3.67, and the lowest ΔL against the scale-1 reference), **4×4 on medium and low** (T14). Each march
+  draws one pixel of every block, in Bayer order, so a pixel is fresh once per 4 (2×2) or 16 (4×4) marches. History is reprojected
   with `reprojectWorldVelocity` (wind + the detail drift), α 0.25 (`historyAlpha` counts whole cycles after a reset).
 - **Cadence:** a march every 15 Hz (`marchHz`) on every tier, **spread** over the frames until the next one: each
   frame draws a scissored row strip of the march and of the previous march's resolve, from a snapshot of time and the
-  wind offset (double-buffered march targets, ping-pong history). No frame carries a whole march. A frame draws one of:
-  a shadow-map cascade, a background redraw, or the strips.
+  wind offset (double-buffered march targets, ping-pong history). No frame carries a whole march.
+- **Spike-free scheduling (T18 #289).** No frame carries a whole shadow-map cascade or a whole background refresh:
+  - **Shadow map:** a stale cascade is drawn in `bsmTiles` row tiles (high 16, medium and low 4), one a frame, into
+    an n×n scratch target with its first frame's light, field offset and clock, and blitted into the atlas only
+    between two marches (`commit()`), so a march never reads a half-drawn cascade. A tile may share a frame with the
+    march and resolve strips.
+  - **Background (layered):** a refresh is drawn in `bgStrips` row strips (high and medium 8, low 4) into back
+    buffers on both canvases with one clock; after the last strip both canvases swap in the same frame.
+  - A frame never draws a background strip and a shadow-map tile; when both want one they take turns (otherwise the
+    shadow map starved). Refresh triggers are T12's (wind > 0.5 texel, sun > 0.1°). The single output keeps T14's
+    whole refresh on a frame of its own. `sched=t14` reproduces T14's schedule; `bsmtiles`, `bgstrips`, `bsmsize`,
+    `sharp` are lab-only overrides (`temporalFor`).
+  - The price: a cascade lands up to 16–32 frames (0.3–0.5 s) after its trigger on high.
+- `&passes=1` (debug builds) splits the frame's timer query by pass (`__vol.passTimes`, `__vol.spikes`); on
+  ANGLE/Metal split queries inflate the total, so use it to attribute time only. `__vol.frameStats` holds both
+  canvases' per-frame mean / p99 / max / frames over 8 ms (resets excluded).
 - **Resolve (T11, generalised to 4×4 by T14).** A spatial estimate (the pixel's fresh sample, else the depth-bilateral
   mix of the fresh samples around it), a min/max box in YCoCg + T from the march target's 3×3 (pad 0.5, tight for
   non-fresh pixels), and a Catmull-Rom history clipped into it; out = mix(spatial, history, w). The μ ± γσ box (`clip=1`,
   γ 1.25) and R2 sub-pixel jitter (`jit=1`) are built and **off**: both measured worse (T14 #242, #243).
 - Bilateral upsample to the output; with `out=layered` the background layer redraws at 3.75 Hz (`BG_HZ`).
-- Automatic tiers: high on a fine pointer, medium on a coarse one. Step down when the median frame time is over 20 ms
-  for 3 s.
+- Automatic tiers (T18 #293): **auto starts medium on every pointer** (desktop high is over the budget; high is an
+  explicit choice). Step down when the median frame time is over 20 ms for 3 s.
 
-| Tier | Scale | Pattern | March | Steps | Light | BSM |
-| --- | --- | --- | --- | --- | --- | --- |
-| high | 0.35 | 4×4 | 15 Hz, spread | 192 | 3 + BSM | 3 × 512² |
-| medium | 0.3 | 4×4 | 15 Hz, spread | 128 | 3 + BSM | 3 × 256² |
-| low | 0.25 | 4×4 | 15 Hz, spread | 96 | 3 + BSM | 3 × 256² |
+| Tier | Scale | Pattern | March | Steps | Light | BSM | BSM tiles | BG strips | Noise |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| high | 0.35 | 2×2 | 15 Hz, spread | 192 | 3 + BSM | 3 × 512² | 16 | 8 | 128³ / 32³ |
+| medium | 0.3 | 4×4 | 15 Hz, spread | 128 | 3 + BSM | 3 × 256² | 4 | 8 | 128³ / 32³ |
+| low | 0.25 | 4×4 | 15 Hz, spread | 96 | 3 + BSM | 3 × 256² | 4 | 4 | 128³ / 32³ |
+
+T18 recommended low at 0.35 (ΔL 2.04 against 2.73 for 0.25); it stays 0.25 because 0.35 moves the e2e "B:
+cloudAtSun=edge" past its bound (the forced edge is tuned to 0.25's reconstruction, #291).
 
 **The output architecture (T11, the lab's default since M2: `out=layered`).**
 
@@ -227,17 +273,30 @@ The ground truth defines the approximation error; photos (`lab:refs`) define the
 
 - `pnpm lab:gpu` measures both outputs: `sum` (cloud `gpuMs` + background `bgGpuMs`), `comp` on the two target
   cells, and `OVER` against sum + comp. Single output has one context, so its sum is its `gpuMs`.
-- **Targets:** high ≤ 2.5 ms at 1920×1080 DPR 2 (hard ceiling 4.0). Low ≤ 3 ms at 375×812 DPR 3. Measure with
-  `pnpm lab:gpu`, layered output. **No single frame over 8 ms** (T14): `lab:gpu`'s `frame` column and `frameMaxMs`
-  are the slowest frame by kind (`__vol.passes`, tagged per frame), resets excluded.
+- **The budget (the owner's, T18 #294, `GPU_TARGETS`):** desktop (1920×1080 DPR 2) **mean ≤ 4.0 ms** (sum + comp),
+  p99 ≤ 6 ms; mobile low (375×812 DPR 3) mean ≤ 3.0 ms; and **no frame over 8 ms** on either, both canvases counted
+  per frame (`__vol.frameStats`, resets excluded). It replaces the 2.5 ms target and 4.0 ceiling. Desktop medium is
+  judged by the desktop budget. Measure with `pnpm lab:gpu`, layered output: it prints both-canvas `f.p99` / `f.max`
+  and names the limits missed (`OVER mean|p99|max`).
 - `sum` double-counts part of the background layer (a timer query spans the other context's GPU work, ~0.3 ms on
   desktop, T14 #248). The numbers below keep `lab:gpu`'s sum as it is.
-- **Final numbers (M3, `.shots/volumetric-lab/M3/gpu.json`, Apple M2):** see `TASKS.md` M3. As of T14: desktop high
-  4.90 / 5.29 / 3.21 ms (A / B / C, sum + comp), **over** the 4.0 ceiling on A and B; ~2.8 ms of it is the compositor,
-  the shadow-map redraws, the background and the composite. Its slowest frames (9–17 ms) are shadow-map and
-  background frames. Mobile low 2.80 / 2.70 / 1.75 ms, under 3, slowest frame 7.0 ms.
-- On the M2 the per-frame timer peaks (11–15 ms in every mode) are the GPU clock dropping between bursts, not a
-  frame's cost (T11 D6). Judge per-frame spikes with the trace, not the timer.
+- **Measured numbers (M4, `.shots/volumetric-lab/M4/gpu.json`, Apple M2, layered; sum + comp on the budget cells;
+  frames = both canvases per frame, mean / p99 / max ms):**
+
+| Cell | A | B | C | Verdict |
+| --- | --- | --- | --- | --- |
+| Desktop high (2×2 @ 0.35) | 6.96 + 0.82 = **7.78** · 17.9 / 24.0 | 9.04 + 0.76 = **9.80** · 21.1 / 26.2 | 4.52 + 0.81 = **5.32** · 11.9 / 15.2 | **OVER** mean, p99, max |
+| Desktop medium (auto's default) | 4.61 + 0.98 = **5.59** · 10.8 / 19.7 | 6.15 + 0.87 = **7.02** · 15.1 / 22.4 | 3.13 + 0.80 = **3.93** · 10.8 / 13.2 | **OVER** (C: p99, max) |
+| Mobile low (4×4 @ 0.25) | 2.65 + 0.82 = **3.47** · 6.0 / 8.6 | 3.68 + 0.79 = **4.47** · 11.2 / 13.5 | 1.19 + 0.82 = **2.01** · 3.9 / 5.3 | **OVER** on A and B; C passes |
+
+- **Where it goes (M4, `.scratch` probe `sched.mts`, filed in `M4/`):** on desktop high, the 2×2 pattern costs
+  +1.3–2 ms over 4×4, and T18's tiled schedule +0.3–0.8 ms mean over `sched=t14`, while its slowest frames stay
+  13–24 ms (C's p99 drops from 14–15 to 8–10 ms). A third of A-high's frames are over 8 ms under either schedule
+  (102 of 290 in `lab:gpu`), so ordinary march/resolve frames, not only shadow-map and background frames, break the
+  cap (not split by pass in M4: `&passes=1` inflates totals on ANGLE). No configuration measured meets "no frame over
+  8 ms" on desktop.
+- On the M2 the per-frame timer peaks are partly the GPU clock dropping between bursts (T11 D6); judge spikes with
+  the trace as well as the timer.
 
 ## 6. Architecture: how the pieces plug together
 
@@ -298,17 +357,19 @@ The three states:
 
 | | URL | What it shows |
 | --- | --- | --- |
-| **A** | `/lab/clouds?t=11:00&type=cumulus&cov=0.38&wind=15&from=270` | Late-morning fair-weather cumulus |
-| **B** | `/lab/clouds?t=16:45&type=cumulus&cov=0.4&wind=10&from=300&cloudAtSun=edge` | Low sun, partly behind a cloud edge |
-| **C** | `/lab/clouds?t=13:00&type=stratus&cov=0.95&wind=15&from=270` | Overcast deck |
+| **A** | `/lab/clouds?t=11:00&type=cumulus&cov=0.38&wind=15&from=270&seed=168` | Late-morning fair-weather cumulus, the sun clear with a cloud edge 4.5° from it |
+| **B** | `/lab/clouds?t=16:45&type=cumulus&cov=0.4&wind=10&from=300&cloudAtSun=edge&seed=1` | Low sun, partly behind a cloud edge |
+| **C** | `/lab/clouds?t=13:00&type=stratus&cov=0.95&wind=15&from=270&seed=1` | Overcast deck |
 
-(`LAB_PRESETS` in `types.ts`. Date 2026-12-15, seed 1.)
+(`LAB_PRESETS` in `types.ts`. Date 2026-12-15. A's seed is 168 (M4 #297: `pnpm lab:seeds`' top qualifying seed on the
+T15–T18 field, checked at 1440×900: sun T 1.000, nearest edge 4.48°, 0.427 covered; seed 1 covers A's sun). B and C
+keep seed 1. `LAB_DEFAULTS` is A, so its seed is 168 too. A new field needs a new sweep.)
 
 Review states (T9, in `scripts/probe/lab-shots.mts`):
 
 | | URL | What it is |
 | --- | --- | --- |
-| **A-away** | A + `&view=345.56` | A with the camera 180° from the sun (165.56°): the sunlit sides, the tops-vs-bases check |
+| **A-away** | `/lab/clouds?t=11:00&type=cumulus&cov=0.38&wind=15&from=270&seed=168&view=345.56` | A with the camera 180° from the sun (165.56°): the sunlit sides, the tops-vs-bases check |
 | **A-ref** | A + `&tier=high&scale=1&reproject=0&accum=64` | Every pixel marched, no history, 64-frame mean, single output: what A should converge to |
 | **C-ref** | C + the same | The overcast reference |
 
@@ -485,3 +546,68 @@ and controls in the panel's "review" section, wired since M2 (§3 holds the full
   - Luminance is linear, the sRGB bytes decoded: that is what makes the four ratios independent of exposure. The sky rule
     holds by day only. B's dusk sky is neither blue nor grey, so `baseTop` and `lumSpread` are null for B.
   - A photo with no field of view (no EXIF focal length and no `hFovDeg`) gives no `sunRatio` and no `horizonCalm`.
+
+**T17: seed sweep, ground-truth runner, tier consistency.** Three commands on three shared modules. `lab-model.mts` holds the
+model hash, the review states' URLs (A, A-away, B, C) and the ground truths on disk; `lab-transmittance.mts` reads the
+transmittance view (`displayColor` backwards, the sun's px, the angles, the sweep's criteria); `lab-page.mts` launches
+Chromium on the GPU, waits for `window.__vol` and captures the canvas **with the lab's chrome hidden** (the controls pill
+and Next's dev indicator sit over the canvas: the dark pill reads as covered sky). Their pure parts are tested in
+`tests/unit/vol-lab-tools.test.ts` (26). All need `LAB_URL`.
+
+- `pnpm lab:seeds [A|A-away|B|C] [N]` — the seed sweep: which weather-map seeds give a state with a clear sun, a cloud edge
+  3–6° from it and 30–46% of the sky covered. For seeds 1..N (default 200; 1.3 s a seed) it loads the lab at 720×450 DPR 1,
+  tier high, frozen, with `&seed=<n>&debug=transmittance&scale=1&reproject=0&accum=16`, and reads `sunT` (the transmittance
+  at the sun's px), `nearestEdgeDeg` (the angle from the sun to the centre of the nearest px with T < 0.5) and
+  `coveredFraction` (the px above the horizon with T < 0.5). A seed qualifies on sun T ≥ 0.9, edge 3–6°, covered 0.30–0.46;
+  the qualifying seeds are printed, the edge nearest 4.5° first, and written with every reading to
+  `.shots/volumetric-lab/seeds.json` (a copy under `seeds/<sources8>-<state>-<mode>.json`).
+  - **Why `scale=1&reproject=0&accum=16`, three params more than the brief named.** On the tier's own pipeline (0.35 cloud
+    target, jittered history) the reading is not a property of the field: a wisp beside the sun that the 252×158 target
+    loses at one moment and keeps at the next moved seed 68's nearest edge from 4.44° to 3.33° between two runs, where
+    the sweep reads 2.84°. One whole frame is not enough either: the march's start is blue-noise jittered per frame, and
+    a wisp thinner than the step is hit by some frames and missed by others (seed 68: 1.84° on one frame; the nearest
+    edge px moved by one between runs). The mean of 16 whole frames reads identically on every run (12 of 12 seeds, twice).
+    `LIVE=1` reads the tier's own pipeline instead, for that comparison (mode `live`).
+  - The reading is still at 720×450: a wisp under 2 px there reads further away than at 1440×900 (0.4° over seeds 182 and
+    72, on single frames). Look at the top seeds at review size before choosing one.
+  - The sun's px is computed (`sunPxOf`: `window.__vol` exposes no sun position), and the edge distance is the exact angle
+    between the sun's direction and the px's ray, so it holds away from the frame's centre. The T = 0.5 contour lies up to
+    half a px (0.06°) nearer the sun than the nearest covered px's centre.
+  - **T17's run on the current field (M3's model):** 11 of 200 qualify: 182 (4.17°, 0.348), 158 (4.94°, 0.357), 106 (4.96°,
+    0.361), 15 (4.97°, 0.304), 64 (3.99°, 0.449), 144 (3.99°, 0.459), 116, 161, 72 (3.14°), 45, 99. The edge is the binding
+    constraint: of the 119 seeds with a clear sun, 89 have their nearest cloud more than 6° away, 10 under 3°, 20 in
+    range, and 9 of those fail coverage. Over all seeds the edge is 0.07–32.9° (median 4.48°) and coverage 0.14–0.62
+    (median 0.39). The field changes in T15: run it again in M4.
+- `pnpm lab:gt [A A-away B C …] [--keep-going]` — the ground-truth runner (default all four). It renders `gt=1` for each
+  state, one at a time at DPR 1, 1440×900 CSS px, high tier, a mean of 64 sweeps, and keeps it as
+  `.shots/volumetric-lab/gt/<state>-<hash8>.png` with a JSON sidecar (frames, time taken, the hash and every source's
+  digest, the URL, the viewport). `GT_DIR=<dir>` moves the folder.
+  - **The model hash** is SHA-256 over the GLSL modules (`src/components/sky/volumetric/*.glsl.ts`, name order) and
+    `noise-gpu.ts`, each as its path, a NUL, its bytes and a NUL, then the state's lab URL (`gtPath`, the whole query). A
+    state whose `<state>-<hash8>.png` and sidecar exist is skipped, so the hours are spent once per model. It does **not**
+    cover `weather-map.ts`, `noise/*.ts`, `scene.ts`, `types.ts` or the GT passes in `targets.ts`: after a change there,
+    delete the folder or add the file to `modelSourcePaths`.
+  - It waits for `window.__vol.accumReady` with no overall timeout and prints the renderer's progress every 30 s (the
+    sweeps folded, the sweep in progress, the last sweep's time, the time left). A lost GPU context ends the run with exit
+    code 1 and writes nothing: the canvas's `webglcontextlost` event or `gl.isContextLost()`. B's ground truth loses it on
+    macOS every time (T12), so name the others, or pass `--keep-going` to go on with the next state on a fresh page and
+    still exit 1. A page that stops answering for 5 minutes is an error too.
+  - T12's timings at full size on an M2 alone: C 35 min, A 1 h 43 min, A-away 1 h 20 min. **T17 completed none at full
+    size:** its C render was stopped at sweep 18 of 64 after 28 min, with two other sessions rendering on the same GPU
+    (sweeps of 48–260 s). The runner is verified on a 360×225 and a 180×113 C (a 64-sweep mean each) and with a forced
+    context loss; `gt/` stays empty until `lab:gt` runs with the GPU to itself.
+- `pnpm lab:shots [A B C A-away A-ref C-ref A-gt A-away-gt B-gt C-gt …]` — the four `-gt` states are no longer rendered
+  (at DPR 2 a ground truth never finishes). Each is now `pair-<state>-gt.png` from the newest ground truth in `gt/` whose
+  hash matches the working tree's sources, at DPR 1: the live high-tier shot's crops box-filtered to 300×300 beside the
+  ground truth's, the two 150-px bands under them. Naming one also shoots the live cell it needs (the state, high tier,
+  1440×900) when the run hasn't it. Without a current ground truth the pair is skipped and the line says to run `lab:gt`.
+  The default is the six rendered states.
+- `pnpm lab:tiers [A A-away B C …]` — tier consistency (`SEED=<n>`, default 1). It captures the high, medium and low tiers
+  of each state at 1440×900 DPR 1, frozen, into `.shots/volumetric-lab/tiers/<state>-<tier>.png`, reduces each to whole 8×8
+  box means of Rec.709 luma (the floats, not re-quantised), and reports medium against high and low against high: the mean
+  |ΔL| and the p99 in % of luma, over the block rows above the horizon (`sky`) and over the whole frame (`frame`). It writes
+  `.shots/volumetric-lab/tiers.json` (a copy under `tiers/` by the model's sources). **There is no gate.**
+  - T17's run on the current field (sky, mean / p99, medium vs high · low vs high): A 3.83 / 47.2 · 3.93 / 47.8; A-away 3.02
+    / 37.3 · 3.04 / 37.3; B 1.23 / 16.9 · 1.23 / 17.3; C 0.57 / 2.8 · 0.59 / 2.8. Medium and low read alike and far from
+    high because they share the 64³ SHAPE noise against high's 128³ (M3 #252); C's deck is the same field on every tier.
+    After T15 the tiers should show the same clouds: the numbers are the before.

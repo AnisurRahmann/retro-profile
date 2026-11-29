@@ -11,8 +11,9 @@
  * sequence). Iterations are capped per tier (VOL_STEPS). Integration: Hillaire's energy-conserving form, each sample
  * adding T · L · (1 − e^(−σ·Δt)).
  *
- * VOL_GT (the ground truth): 10 m inside the shape's support, 100 m in empty air, ≤ 4000 iterations, a fresh hash
- * jitter every frame, and lighting by brute force (lighting.glsl.ts).
+ * VOL_GT (the ground truth): 10 m (or half a pixel's footprint, if longer) inside the shape's support, each step's
+ * length jittered, 50–150 m probes in empty air, ≤ 8000 iterations, a
+ * fresh hash jitter every frame, and lighting by brute force (lighting.glsl.ts). T15 fixed its contour lines.
  */
 export const marchGlsl = /* glsl */ `
 // takram: minStepSize 50 m, maxStepSize 1000 m, perspectiveStepScale 1.01 (the step starts at 50 m + 1% of the entry
@@ -30,13 +31,20 @@ const float MARCH_GROWTH = 1.003;
 const float MARCH_COARSE = 2.0;
 const float MARCH_SKIP = 4.0;
 const int MARCH_EMPTY_RUN = 8;
-// VOL_GT: the fine and empty-air steps (km) and the iteration cap. Inside cloud the step is 10 m wherever a step's
-// optical depth would pass MARCH_GT_TAU (every dense body, and the entry of every surface, where it restarts at 10 m),
-// growing by at most 2× a step up to the 100 m of empty air in thin cloud (B's low-sun views otherwise cost ~1.8 h).
+// VOL_GT: the fine and empty-air steps (km) and the iteration cap. Inside the shape's support every step is 10 m.
+// T15: T12 let the step grow 2× a step up to 100 m in thin cloud, so the sample after a long step landed up to 100 m
+// inside the next dense body at a phase the 10-m start jitter barely moved: the skipped surface showed as contour lines
+// on lit flanks ("streaks", M3), in the GT only (the real-time reference of the same field has none). Empty air is
+// probed at 100 m on average, each probe's length drawn from 50–150 m (the golden-ratio sequence) so a thin sliver of
+// support is missed at random, not on a lattice. The cap allows 80 km of 10-m steps (horizon rays through thin cloud).
 const float MARCH_GT_FINE = 0.01;
 const float MARCH_GT_EMPTY = 0.1;
-const float MARCH_GT_TAU = 0.05;
-const int MARCH_GT_ITER = 4000;
+const int MARCH_GT_ITER = 8000;
+// T15: beyond ~16 km a 10-m step is far finer than a pixel (B's horizon rays cross ~300 km of the layer, and one such
+// 32-px tile outlasted the GPU's timeout and lost the context), so the fine step is at least this fraction of the
+// pixel's footprint at the sample's distance. Every fine step's length is drawn from 0.5–1.5 × that (the R2
+// sequence's second axis), so the samples never sit on a lattice either.
+const float MARCH_GT_FOOT = 0.5;
 
 // The view ray's span inside the cloud shell (tStart, tEnd); tEnd <= tStart = no clouds on this ray.
 vec2 marchSpan(vec3 ro, vec3 rd) {
@@ -120,7 +128,7 @@ vec4 marchClouds(vec3 ro, vec3 rd) {
       if (coarse) {
         float probe = densityProbe(p);
 #ifdef VOL_GT
-        float big = MARCH_GT_EMPTY;
+        float big = MARCH_GT_EMPTY * (0.5 + fract(jitter + float(i) * 0.61803399));
 #else
         float big = probe < 0.0 ? min((MARCH_MIN_STEP + (MARCH_PERSPECTIVE - 1.0) * t) * MARCH_SKIP, MARCH_MAX_STEP) : fine * MARCH_COARSE;
 #endif
@@ -140,9 +148,11 @@ vec4 marchClouds(vec3 ro, vec3 rd) {
       }
       float sigma = cloudDensity(p, 0.0);
 #ifdef VOL_GT
-      fine = clamp(MARCH_GT_TAU / max(sigma, 1e-3), MARCH_GT_FINE, min(MARCH_GT_EMPTY, 2.0 * fine));
-#endif
+      float dt = max(fine, t * MARCH_GT_FOOT * 2.0 * uTanHalfFov / max(uViewport.y, 1.0)) *
+        (0.5 + fract(jitter * 7.31 + float(i) * 0.75487767));
+#else
       float dt = fine;
+#endif
       if (sigma > 0.0) {
         empty = 0;
         float a = exp(-sigma * dt);

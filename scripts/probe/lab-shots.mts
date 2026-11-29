@@ -12,17 +12,23 @@
  * - crops.png (one row per shot), pair-A.png (A-high's crops beside A-ref's) and metrics.json (one entry per crop).
  *
  * T13 adds:
- * - the ground-truth renders A-gt, A-away-gt, B-gt and C-gt: the refs plus gt=1 (T12's parameter; a renderer without
- *   it ignores the param, so until then these are the refs again), waiting up to 15 minutes for the mean;
- * - pair-<state>-gt.png: each crop of <state>-high beside the same crop of <state>-gt;
  * - <name>-masked.png for every shot: the home page's landscape (SkyFallbackBand, filled with --ink) over the foot of
  *   the sky, its foot on the lab's horizon, and masked.png, a sheet of them;
  * - the ratio metrics (BRIEF "Tools"), one set per shot beside the crop metrics: sunRatio, baseTop, lumSpread and
- *   horizonCalm, the same four lab:refs computes on photos.
+ *   horizonCalm, the same four lab:refs computes on photos;
+ * - the ground-truth pair states A-gt, A-away-gt, B-gt and C-gt, and pair-<state>-gt.png.
+ *
+ * T17 changes the -gt states: they are no longer rendered here (a ground truth is 35 min to 1 h 43 min at DPR 1 on an
+ * M2 alone, T12, and at DPR 2 never finishes). Each is paired with lab:gt's file for the current model instead, the newest
+ * ground truth in
+ * .shots/volumetric-lab/gt/ whose hash matches the working tree's sources (lab-model.mts), and skipped with a line
+ * saying to run lab:gt when there is none. The pair is at DPR 1: the live high-tier shot's crops box-filtered to half
+ * (300×300) beside the ground truth's, the two bands under them. Naming a -gt state also shoots the live shot it needs
+ * (the base state, high tier, 1440×900) when the run hasn't it.
  *
  * Needs a dev or test build running: LAB_URL is required, and there is no default port.
  * Usage: LAB_URL=http://localhost:<port> pnpm lab:shots [A B C A-away A-ref C-ref A-gt A-away-gt B-gt C-gt …]
- *        (default: all ten)
+ *        (default: the first six)
  */
 import fs from "node:fs";
 import { pathToFileURL } from "node:url";
@@ -41,7 +47,7 @@ import {
 import { SkyFallbackBand } from "../../src/components/sky/SkyFallback";
 import { presetState } from "../../src/lib/sky/volumetric/lab-state";
 import { sceneFor } from "../../src/lib/sky/volumetric/scene";
-import { compositeOver, crop, decodePng, encodePng, type Raster } from "./lab-image.mjs";
+import { compositeOver, boxResample, crop, decodePng, encodePng, type Raster } from "./lab-image.mjs";
 import {
   BAND_SIZE,
   CROP_SIZE,
@@ -55,6 +61,7 @@ import {
   sunPxOf,
   type CropMetrics,
 } from "./lab-metrics.mjs";
+import { findGroundTruth, GT_DIR, GT_VIEWPORT, gtPath, modelHash, REVIEW_IDS, type ReviewId } from "./lab-model.mjs";
 import { labUrl } from "./lab-url.mjs";
 
 const BASE = labUrl();
@@ -74,8 +81,6 @@ type State = {
   url: (tier: QualityTier) => string;
   /** scale=1&reproject=0&accum=64: the probe waits for the mean. */
   ref?: boolean;
-  /** A ref with gt=1 (T12). */
-  gt?: boolean;
 };
 const SIZES = [
   { name: "1440x900", w: 1440, h: 900, dpr: 2 },
@@ -86,8 +91,6 @@ type Size = (typeof SIZES)[number];
 const REF_SIZE = SIZES[0];
 const REF_TIER: QualityTier = "high";
 const REF_ACCUM = 64;
-/** A ground-truth frame takes seconds once T12 lands, and the mean wants 64 of them. */
-const GT_TIMEOUT_MS = 15 * 60_000;
 const REF_TIMEOUT_MS = 180_000;
 /** A live shot waits this long after ready: ~3 whole 4×4 cycles at 15 Hz, so the history has filled (T14 Request 5, M3 #250). */
 const LIVE_SETTLE_MS = 3000;
@@ -100,10 +103,14 @@ const stateQuery = (id: Preset, tier?: string) => {
   return q.toString();
 };
 const refQuery = (id: Preset, tier: string) => `${stateQuery(id, tier)}&scale=1&reproject=0&accum=${REF_ACCUM}`;
-const gtQuery = (id: Preset) => `${refQuery(id, REF_TIER)}&gt=1`;
 /** A-away: A's camera turned 180° from the sun: the sun's bearing for A (sceneFor) plus 180°. */
 const AWAY_AZ = ((sceneFor(presetState("A")).sun.azDeg + 180) % 360).toFixed(2);
 
+/**
+ * The states this file renders. The ground-truth pairs (`<id>-gt`) are not among them: see GT_PAIRS. Every URL carries
+ * its preset's seed (`LAB_PRESETS`: A and A-away `seed=168`, M4 #297; B and C `seed=1`).
+ */
+if (!/(^|&)seed=168(&|$)/.test(stateQuery("A"))) throw new Error("[lab] A's URL lost its seed (LAB_PRESETS.A.seed, M4 #297)");
 const STATES: readonly State[] = [
   { id: "A", preset: "A", url: (tier) => stateQuery("A", tier) },
   { id: "B", preset: "B", url: (tier) => stateQuery("B", tier) },
@@ -111,20 +118,25 @@ const STATES: readonly State[] = [
   { id: "A-away", preset: "A", url: (tier) => `${stateQuery("A", tier)}&view=${AWAY_AZ}` },
   { id: "A-ref", preset: "A", url: () => refQuery("A", REF_TIER), ref: true },
   { id: "C-ref", preset: "C", url: () => refQuery("C", REF_TIER), ref: true },
-  { id: "A-gt", preset: "A", url: () => gtQuery("A"), ref: true, gt: true },
-  { id: "A-away-gt", preset: "A", url: () => `${gtQuery("A")}&view=${AWAY_AZ}`, ref: true, gt: true },
-  { id: "B-gt", preset: "B", url: () => gtQuery("B"), ref: true, gt: true },
-  { id: "C-gt", preset: "C", url: () => gtQuery("C"), ref: true, gt: true },
 ];
+/**
+ * `<id>-gt` (T13's states, T17's meaning): lab:gt's ground truth of the state beside its live high-tier shot, as
+ * pair-<id>-gt.png. Nothing is rendered for them here.
+ */
+const GT_PAIRS = REVIEW_IDS;
+const GT_SUFFIX = "-gt";
+const isGtPair = (id: string): id is `${ReviewId}${typeof GT_SUFFIX}` =>
+  id.endsWith(GT_SUFFIX) && (GT_PAIRS as readonly string[]).includes(id.slice(0, -GT_SUFFIX.length));
 
 const wanted = process.argv.slice(2);
-const unknown = wanted.filter((id) => !STATES.some((s) => s.id === id));
+const unknown = wanted.filter((id) => !STATES.some((s) => s.id === id) && !isGtPair(id));
 if (unknown.length) {
-  console.error(`[lab] unknown state ${unknown.join(", ")}: choose from ${STATES.map((s) => s.id).join(" ")}`);
+  console.error(`[lab] unknown state ${unknown.join(", ")}: choose from ${STATES.map((s) => s.id).join(" ")} ${GT_PAIRS.map((id) => `${id}${GT_SUFFIX}`).join(" ")}`);
   process.exit(2);
 }
-// The -gt states take hours at DPR 2 (T12), so they run only when named (T12 Request 3, M3 #250).
-const states = STATES.filter((s) => (wanted.length ? wanted.includes(s.id) : !s.gt));
+const pairs = wanted.filter(isGtPair).map((id) => id.slice(0, -GT_SUFFIX.length) as ReviewId);
+// With nothing named every rendered state runs; the -gt pairs are made from files, so they run only when named.
+const states = STATES.filter((s) => !wanted.length || wanted.includes(s.id));
 
 const now = new Date();
 const stamp = `${now.getFullYear()}${String(now.getMonth() + 1).padStart(2, "0")}${String(now.getDate()).padStart(2, "0")}-${String(now.getHours()).padStart(2, "0")}${String(now.getMinutes()).padStart(2, "0")}${String(now.getSeconds()).padStart(2, "0")}`;
@@ -160,7 +172,7 @@ const waitAccum = async (page: Page, id: string, timeout: number) => {
       return !!v && (v.error !== null || v.accumReady === true);
     }, { timeout, polling: 100 });
   } catch (e) {
-    // A ground truth at DPR 2 needs hours (T12); a timeout must not throw away the rest of the run (M3 #250).
+    // A mean that doesn't arrive in time must not throw away the rest of the run (M3 #250).
     if (!(e instanceof Error && e.name === "TimeoutError")) throw e;
     console.warn(`[vol] ${id}: the mean was not ready within ${Math.round(timeout / 60_000)} min: shooting the partial mean, NOT a converged reference`);
     return false;
@@ -186,7 +198,6 @@ type Shot = {
   /** The cloud target's scale the shot was really rendered at. */
   scale: number;
   ref: boolean;
-  gt: boolean;
   /**
    * A reference render only: whether the hook confirmed the review params are in effect (the mean was complete).
    * T10 wires scale, reproject and accum together, so a renderer that doesn't report the mean ignores all three.
@@ -334,7 +345,7 @@ const shoot = async (
   if (s.ref && (v.state.accum !== REF_ACCUM || v.state.scale !== 1 || v.state.reproject !== 0)) {
     throw new Error(`[lab] ${s.name}: the lab did not read scale=1&reproject=0&accum=${REF_ACCUM} (its state says scale=${v.state.scale} reproject=${v.state.reproject} accum=${v.state.accum})`);
   }
-  const accumConfirmed = s.ref ? await waitAccum(page, s.id, s.gt ? GT_TIMEOUT_MS : REF_TIMEOUT_MS) : null;
+  const accumConfirmed = s.ref ? await waitAccum(page, s.id, REF_TIMEOUT_MS) : null;
   await page.waitForTimeout(s.ref ? 300 : LIVE_SETTLE_MS);
   const file = `${OUT}/${s.name}.png`;
   await page.screenshot({ path: file });
@@ -375,35 +386,39 @@ const newPage = (size: Size) =>
     hasTouch: size.w < 640,
   });
 
-console.log(`Lab review shots · ${BASE} · states ${states.map((s) => s.id).join(" ")}`);
-if (states.some((s) => s.gt)) {
-  console.log("[lab] the -gt states are the refs plus gt=1: until T12 reads that parameter they render exactly as the -ref ones (a renderer that never read it can't be told apart here)");
-}
+console.log(`Lab review shots · ${BASE} · states ${[...states.map((s) => s.id), ...pairs.map((id) => `${id}${GT_SUFFIX}`)].join(" ")}`);
+/** What to shoot, in order: every state at its cells (a ref at one, the others at every tier and size) … */
+const shootList: { st: State; tier: QualityTier; size: Size }[] = [];
 for (const st of states) {
-  const cells = st.ref ? [{ tier: REF_TIER, size: REF_SIZE as Size }] : QUALITY_TIERS.flatMap((tier) => SIZES.map((size) => ({ tier, size })));
-  for (const { tier, size } of cells) {
-    const page = await newPage(size);
-    await page.goto(`${BASE}/lab/clouds?${st.url(tier)}`, { waitUntil: "load" });
-    await shoot(
-      page,
-      {
-        name: `${st.id}-${tier}-${size.name}`,
-        id: st.id,
-        preset: st.preset,
-        label: `${st.id} · ${tier}`,
-        group: size.name,
-        w: size.w,
-        h: size.h,
-        dpr: size.dpr,
-        tier,
-        ref: !!st.ref,
-        gt: !!st.gt,
-      },
-      size,
+  if (st.ref) shootList.push({ st, tier: REF_TIER, size: REF_SIZE });
+  else for (const tier of QUALITY_TIERS) for (const size of SIZES) shootList.push({ st, tier, size });
+}
+// … then the one live shot a -gt pair needs (the state at the high tier, 1440×900) that the run hasn't already (T17).
+for (const id of pairs) {
+  const st = STATES.find((s) => s.id === id);
+  if (st && !states.includes(st)) shootList.push({ st, tier: REF_TIER, size: REF_SIZE });
+}
+for (const { st, tier, size } of shootList) {
+  const page = await newPage(size);
+  await page.goto(`${BASE}/lab/clouds?${st.url(tier)}`, { waitUntil: "load" });
+  await shoot(
+    page,
+    {
+      name: `${st.id}-${tier}-${size.name}`,
+      id: st.id,
+      preset: st.preset,
+      label: `${st.id} · ${tier}`,
+      group: size.name,
+      w: size.w,
+      h: size.h,
+      dpr: size.dpr,
       tier,
-    );
-    await page.close();
-  }
+      ref: !!st.ref,
+    },
+    size,
+    tier,
+  );
+  await page.close();
 }
 
 // Drift: the same live state A ten seconds apart (wind scroll, detail evolution).
@@ -417,7 +432,7 @@ if (states.some((s) => s.id === "A")) {
     ["A-drift-10s", "A · +10 s", 10_000 - LIVE_SETTLE_MS],
   ] as const) {
     await page.waitForTimeout(wait);
-    await shoot(page, { name, id: "A-drift", preset: "A", label, group: "A drift (10 s apart)", w: REF_SIZE.w, h: REF_SIZE.h, dpr: REF_SIZE.dpr, tier: v.tier, ref: false, gt: false }, REF_SIZE, v.tier);
+    await shoot(page, { name, id: "A-drift", preset: "A", label, group: "A drift (10 s apart)", w: REF_SIZE.w, h: REF_SIZE.h, dpr: REF_SIZE.dpr, tier: v.tier, ref: false }, REF_SIZE, v.tier);
   }
   await page.close();
 }
@@ -546,11 +561,11 @@ const shootHtml = async (html: string, out: string, width: number) => {
   console.log(out);
 };
 
-/** How a sheet's heading describes a reference or ground-truth shot. */
+/** How a sheet's heading describes a reference render. */
 const refLabel = (s: Shot) =>
   s.accumConfirmed === false
     ? "NOT a converged reference (the mean timed out, or the renderer predates T10)"
-    : `${s.gt ? "gt=1 · " : ""}scale 1 · no reprojection · mean of ${REF_ACCUM} frames`;
+    : `scale 1 · no reprojection · mean of ${REF_ACCUM} frames`;
 
 // crops.png: one row per 1440×900 shot: the six grid crops side by side, the horizon band under them.
 const cropped = shots.filter((s) => cropFiles.has(s.name));
@@ -599,10 +614,71 @@ const pairSheet = async (name: string, liveName: string, otherName: string, what
   await shootHtml(html, `${OUT}/pair-${name}.png`, 3 * (2 * CROP_SIZE + PAIR_RULE) + 2 * 40 + 24);
 };
 await pairSheet("A", `A-${REF_TIER}-${REF_SIZE.name}`, `A-ref-${REF_TIER}-${REF_SIZE.name}`, "A");
-// T13: every ground-truth state beside its live render at the high tier.
-for (const st of states.filter((s) => s.gt)) {
-  await pairSheet(`${st.id}`, `${st.id.replace(/-gt$/, "")}-${REF_TIER}-${REF_SIZE.name}`, `${st.id}-${REF_TIER}-${REF_SIZE.name}`, `${st.id} (gt=1)`);
-}
+
+/**
+ * A ground-truth pair (T17) is at DPR 1, the ground truth's scale (lab:gt, 1440×900): the live shot's 600-px crops
+ * box-filtered to 300, beside the same crops of the ground truth, and the two 150-px bands under them. The pair
+ * sheet's rules at that scale, after SHEET_CSS: both grids, the row of pairs and each pair.
+ */
+const GT_CELL = CROP_SIZE / REF_SIZE.dpr;
+const GT_BAND = BAND_SIZE / REF_SIZE.dpr;
+const GT_CSS =
+  SHEET_CSS +
+  `.pairs{grid-template-columns:repeat(3,${2 * GT_CELL + PAIR_RULE}px)}` +
+  `.pair{grid-template-columns:${GT_CELL}px ${PAIR_RULE}px ${GT_CELL}px}.pair img{width:${GT_CELL}px;height:${GT_CELL}px}` +
+  `.band img{width:${GT_VIEWPORT.width}px;height:${GT_BAND}px}`;
+/** An image inline in a sheet's HTML: a pair's crops are made here and have no file of their own. */
+const inline = (img: Raster) => `<img src="data:image/png;base64,${encodePng(img).toString("base64")}">`;
+
+/**
+ * pair-<id>-gt.png: each crop of the live high-tier shot, box-filtered from DPR 2 to DPR 1 (left), beside the same
+ * crop of lab:gt's ground truth of the current model (right), the two bands under them. The ground truth is the newest
+ * file in GT_DIR whose hash is the working tree's sources' (lab-model.mts); without one the sheet is skipped and the
+ * line says why. The live crops start on even device px, so the 2×2 box is exact.
+ */
+const gtPairSheet = async (id: ReviewId) => {
+  const liveName = `${id}-${REF_TIER}-${REF_SIZE.name}`;
+  const live = cropFiles.get(liveName);
+  if (!live) {
+    console.log(`pair-${id}-gt.png skipped: the run has no ${liveName} at 1440×900`);
+    return;
+  }
+  const { hash8 } = modelHash(gtPath(id));
+  const { match, stale } = findGroundTruth(process.env.GT_DIR ?? GT_DIR, id, hash8);
+  if (!match) {
+    console.log(
+      `pair-${id}-gt.png skipped: no ground truth of ${id} is the current model (${hash8})${stale ? `; the newest is ${stale.name}, another model's` : ""}. Render it: LAB_URL=${BASE} pnpm lab:gt ${id}`,
+    );
+    return;
+  }
+  const gt = decodePng(fs.readFileSync(match.png));
+  if (gt.width !== GT_VIEWPORT.width || gt.height !== GT_VIEWPORT.height) {
+    console.log(`pair-${id}-gt.png skipped: ${match.png} is ${gt.width}×${gt.height}, not ${GT_VIEWPORT.width}×${GT_VIEWPORT.height}`);
+    return;
+  }
+  const liveShot = shots.find((s) => s.name === liveName)!;
+  const sidecar = match.sidecar!;
+  const gtRects = new Map(cropRects(gt.width, gt.height, GT_CELL, GT_BAND).map((r) => [r.name, r]));
+  const gtCrop = (name: string): Raster => {
+    const r = gtRects.get(name)!;
+    return crop(gt, r.x, r.y, r.w, r.h);
+  };
+  const liveCrop = (name: string): Raster => boxResample(decodePng(fs.readFileSync(live.get(name)!)), 1 / REF_SIZE.dpr);
+  for (const k of live.keys()) {
+    const r = gtRects.get(k);
+    const mine = liveCrop(k);
+    if (!r || mine.width !== r.w || mine.height !== r.h) throw new Error(`[lab] pair-${id}-gt: the live crop ${k} is ${mine.width}×${mine.height} at DPR 1, the ground truth's ${r?.w}×${r?.h}`);
+  }
+  const html =
+    `<!doctype html><meta charset="utf-8"><style>${GT_CSS}${BIG}</style>` +
+    `<h2>pair ${id} (gt=1) · DPR 1 · each crop of ${liveName}, box-filtered to DPR 1 (left), beside the same crop of the ground truth ${match.name} (right) · ${liveName}: cloud scale ${liveShot.scale.toFixed(2)} · ground truth: a mean of ${sidecar.frames} sweeps, model ${hash8}, rendered ${sidecar.generatedAt.slice(0, 10)}</h2>` +
+    `<div class="pairs">${[...live.keys()].filter((k) => k !== "band").map((k) => `<div class="pair">${inline(liveCrop(k))}<i></i>${inline(gtCrop(k))}</div>`).join("")}</div>` +
+    `<div class="band">${inline(liveCrop("band"))}</div><i class="rule"></i><div class="band">${inline(gtCrop("band"))}</div>`;
+  await shootHtml(html, `${OUT}/pair-${id}-gt.png`, 3 * (2 * GT_CELL + PAIR_RULE) + 2 * 40 + 24);
+  console.log(`pair-${id}-gt.png: beside ${match.png}`);
+};
+// T17: every named ground-truth pair, from lab:gt's file of the current model.
+for (const id of pairs) await gtPairSheet(id);
 
 // sheet.png: every group as a labelled grid of the shots (and masked.png, the same grid of the masked shots).
 const section = (title: string, cells: Shot[], cols: number, width: number, file: (s: Shot) => string) =>
@@ -614,8 +690,7 @@ const section = (title: string, cells: Shot[], cols: number, width: number, file
 const rows = (xs: Shot[]) => [...new Set(xs.map((s) => s.id))].join(" ");
 const desktop = shots.filter((s) => s.group === "1440x900" && !s.ref);
 const mobile = shots.filter((s) => s.group === "375x812");
-const refs = shots.filter((s) => s.ref && !s.gt);
-const gts = shots.filter((s) => s.gt);
+const refs = shots.filter((s) => s.ref);
 const drift = shots.filter((s) => s.group.startsWith("A drift"));
 const unconfirmed = (xs: Shot[]) => xs.some((s) => !s.accumConfirmed);
 const SHEET_W = 3 * 460 + 12 * 6 + 24;
@@ -626,13 +701,6 @@ const sections = (file: (s: Shot) => string, masked: boolean) =>
   section(
     `reference renders — 1440×900 DPR 2, high tier, scale 1, no reprojection, a ${REF_ACCUM}-frame mean${unconfirmed(refs) ? " — NOT in effect: the renderer predates T10, so these are ordinary renders of A and C" : ""}`,
     refs,
-    2,
-    700,
-    file,
-  ) +
-  section(
-    `ground truth (gt=1) — the reference renders plus gt=1${unconfirmed(gts) ? " — NOT in effect: the renderer predates T10" : " · gt=1 does nothing until T12 reads it: until then these are the refs again"}`,
-    gts,
     2,
     700,
     file,

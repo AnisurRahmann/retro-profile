@@ -9,7 +9,7 @@ import { densityGlsl } from "./density.glsl";
 import { lightingGlsl } from "./lighting.glsl";
 import { marchGlsl } from "./march.glsl";
 import { reprojectGlsl } from "./reproject.glsl";
-import { CLOUD_UNIFORMS, GEOMETRY, GLSL_MODULES, MIN_TRANSMITTANCE, TIERS, type GlslModuleName, type QualityTier } from "./types";
+import { CLOUD_UNIFORMS, GEOMETRY, GLSL_MODULES, MIN_TRANSMITTANCE, NOISE_SIZE, TIERS, type GlslModuleName, type QualityTier } from "./types";
 
 export const GLSL_SOURCES: Record<GlslModuleName, string> = {
   common: commonGlsl,
@@ -48,8 +48,8 @@ export function header(tier: QualityTier, gt = false): string {
     `#define VOL_STEPS ${t.steps}`,
     `#define VOL_LIGHT_STEPS ${t.lightSteps}`,
     `#define VOL_BSM_SIZE ${f(t.bsmSize)}`,
-    `#define VOL_SHAPE_SIZE ${f(t.shapeSize)}`,
-    `#define VOL_DETAIL_SIZE ${f(t.detailSize)}`,
+    `#define VOL_SHAPE_SIZE ${f(NOISE_SIZE.shape)}`,
+    `#define VOL_DETAIL_SIZE ${f(NOISE_SIZE.detail)}`,
     ...Object.entries(GEOMETRY).map(([k, v]) => `#define VOL_${k} ${f(v)}`),
     `#define VOL_MIN_TRANSMITTANCE ${f(MIN_TRANSMITTANCE)}`,
   ];

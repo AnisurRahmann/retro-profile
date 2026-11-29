@@ -382,3 +382,55 @@ export function compositeOver(base: Raster, top: Raster, x: number, y: number): 
   }
   return out;
 }
+
+// ─── Block means and their differences (T17) ─────────────────────────────────────────────────────────────────────
+
+/**
+ * Whole k×k block means of a plane: the box filter by k, kept in floats (boxResample rounds to bytes on the way out).
+ * The output is floor(width/k) × floor(height/k); a partial block at the right or the bottom is dropped.
+ */
+export function boxReduce(p: Plane, k: number): Plane {
+  if (!Number.isInteger(k) || k < 1) throw new RangeError(`boxReduce: k must be a whole number of at least 1, got ${k}`);
+  const ow = Math.floor(p.width / k);
+  const oh = Math.floor(p.height / k);
+  const out = new Float32Array(ow * oh);
+  const n = k * k;
+  for (let j = 0; j < oh; j++) {
+    for (let i = 0; i < ow; i++) {
+      let sum = 0;
+      for (let y = j * k; y < (j + 1) * k; y++) {
+        const row = y * p.width;
+        for (let x = i * k; x < (i + 1) * k; x++) sum += p.data[row + x]!;
+      }
+      out[j * ow + i] = sum / n;
+    }
+  }
+  return { width: ow, height: oh, data: out };
+}
+
+export type AbsDiff = { mean: number; p99: number; max: number; n: number };
+
+/** The q-quantile (0..1) of the values, linear between the two they fall between; NaN when there are none. */
+export function quantile(values: ArrayLike<number>, q: number): number {
+  const n = values.length;
+  if (!n) return NaN;
+  const s = Float64Array.from(values).sort();
+  const at = q * (n - 1);
+  const lo = Math.floor(at);
+  return lo >= n - 1 ? s[n - 1]! : s[lo]! + (at - lo) * (s[lo + 1]! - s[lo]!);
+}
+
+/** |a − b| over two planes of one size: its mean, its p99 (quantile) and its maximum. */
+export function meanAbsDiff(a: Plane, b: Plane): AbsDiff {
+  if (a.width !== b.width || a.height !== b.height) throw new RangeError(`meanAbsDiff: ${a.width}×${a.height} against ${b.width}×${b.height}`);
+  const d = new Float32Array(a.data.length);
+  let sum = 0;
+  let max = 0;
+  for (let i = 0; i < d.length; i++) {
+    const v = Math.abs(a.data[i]! - b.data[i]!);
+    d[i] = v;
+    sum += v;
+    if (v > max) max = v;
+  }
+  return { mean: d.length ? sum / d.length : NaN, p99: quantile(d, 0.99), max, n: d.length };
+}
