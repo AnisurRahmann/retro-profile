@@ -445,6 +445,8 @@ export function createPipeline(gl: WebGL2RenderingContext, tier: QualityTier, ou
   // own), each with the clock of the refresh's first frame, so both canvases swap to one image in the same frame.
   const bgStrips = layered && !t14 ? temporal.bgStrips : 1;
   let bgJob: { time: number; strip: number } | null = null;
+  // When a background strip and a shadow-map tile both want a frame, they take turns (neither starves the other).
+  let bgTurn = false;
   const P = temporal.pattern;
   const cycle = P * P;
   let t: Targets | null = null;
@@ -656,8 +658,10 @@ export function createPipeline(gl: WebGL2RenderingContext, tier: QualityTier, ou
         if (bgDue) bgJob = { time: ctx.frame.time, strip: 0 };
       } else {
         if (!reset && !bgJob && bgClock.due(ctx.frame.nowMs)) bgJob = { time: ctx.frame.time, strip: 0 };
-        bgDue = !reset && bgJob !== null;
         if (!reset && !marching) bsm.commit();
+        const bsmWants = !reset && bsm.wants(ctx);
+        bgDue = !reset && bgJob !== null && (bgStrips === 1 || !bsmWants || bgTurn);
+        if (bgJob && bsmWants && bgStrips > 1) bgTurn = !bgTurn;
         bsmNow = !reset && !bgDue && bsm.update(ctx, false);
       }
       if (bsmNow) parts.push("bsm");
@@ -909,6 +913,15 @@ function createBsm(gl: WebGL2RenderingContext, tier: QualityTier, tileCount = TI
       }
       if (typeof window !== "undefined" && window.__vol) window.__vol.bsm = { draws: [...draws], seconds: (lastNow - started) / 1000 };
       return drew;
+    },
+    /** T18: whether update(ctx, false) would draw a tile now (a job in progress, or a stale cascade and none waiting). */
+    wants(ctx: PassContext): boolean {
+      if (job) return true;
+      const u = ctx.uniforms;
+      if (ready || !u) return false;
+      const light = bsmKeyLight(u);
+      if (light[1] < BSM_MIN_LY) return false;
+      return [0, 1, 2].some((c) => bsmStale(drawn[c]!, light, ctx.weather.offset, (2 * BSM_EXTENT_KM[c]!) / n, GEOMETRY_MAP_KM));
     },
     /** T18: copies a finished cascade into the atlas (call between marches, so one march reads one atlas). */
     commit(): boolean {
