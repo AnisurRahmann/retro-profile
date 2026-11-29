@@ -52,6 +52,8 @@ const PASS_FRAMES = 600;
  * frame's GPU time is their sum. A release build keeps one query per frame and no marks (DECISIONS #120).
  */
 const DEBUG = process.env.NODE_ENV !== "production" || process.env.NEXT_PUBLIC_SKY_DEBUG === "1" || process.env.NEXT_PUBLIC_E2E === "1";
+/** Per-pass segments are opt-in (`&passes=1`): split queries cost a little and lab:gpu compares with T14's single query. */
+const SEGMENTS = DEBUG && typeof location !== "undefined" && new URLSearchParams(location.search).get("passes") === "1";
 /** T18: segments in flight with per-pass timing (~6 a frame, results ~3–6 frames late). */
 const MAX_PENDING_SEGMENTS = 96;
 /** T18: the slowest frames kept in __vol.spikes. */
@@ -372,7 +374,7 @@ export async function startRenderer(canvas: HTMLCanvasElement, initial: LabState
     if (!timer || output.gt) return;
     if (open) gl.endQuery(timer.TIME_ELAPSED_EXT);
     open = false;
-    if (pending.length >= (DEBUG ? MAX_PENDING_SEGMENTS : MAX_PENDING_QUERIES)) {
+    if (pending.length >= (SEGMENTS ? MAX_PENDING_SEGMENTS : MAX_PENDING_QUERIES)) {
       partial.add(curFrame);
       return;
     }
@@ -514,14 +516,14 @@ export async function startRenderer(canvas: HTMLCanvasElement, initial: LabState
     // itself (T15, gt.ts), and timer queries can't nest, so it gets none (mark is a no-op).
     curFrame = info.index;
     readQueries();
-    mark(DEBUG ? "other" : "frame");
+    mark(SEGMENTS ? "other" : "frame");
     try {
       const view = debugView(state.debug);
       if (view) {
         const ctx: DebugContext = { gl, width, height, frame: info, noise, weather: weather!, program, apply, fullscreen };
         view.draw(ctx);
       } else {
-        const ctx: PassContext = { gl, tier, width, height, frame: info, weather: weather!, program, apply, fullscreen, uniforms, mark: DEBUG ? mark : undefined };
+        const ctx: PassContext = { gl, tier, width, height, frame: info, weather: weather!, program, apply, fullscreen, uniforms, mark: SEGMENTS ? mark : undefined };
         const rendered = review.before(pipeline, state);
         if (rendered) pipeline.render(ctx);
         review.after(ctx, state, rendered && (pipeline.fresh?.() ?? true));

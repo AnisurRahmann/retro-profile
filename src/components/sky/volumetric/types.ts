@@ -29,12 +29,17 @@ export type TierConstants = {
    * into the atlas once complete (targets.ts createBsm), so no frame carries more than ~1 ms of shadow-map work.
    */
   bsmTiles: number;
+  /**
+   * T18 (layered output): a background refresh is drawn in this many row strips, one a frame, into both canvases'
+   * back buffers, which swap together after the last.
+   */
+  bgStrips: number;
 };
 
 export const TIERS: Record<QualityTier, TierConstants> = {
-  high: { steps: 192, lightSteps: 3, bsmSize: 512, scale: 0.35, pattern: 4, marchHz: 15, bsmTiles: 8 },
-  medium: { steps: 128, lightSteps: 3, bsmSize: 256, scale: 0.3, pattern: 4, marchHz: 15, bsmTiles: 4 },
-  low: { steps: 96, lightSteps: 3, bsmSize: 256, scale: 0.25, pattern: 4, marchHz: 15, bsmTiles: 4 },
+  high: { steps: 192, lightSteps: 3, bsmSize: 512, scale: 0.35, pattern: 4, marchHz: 15, bsmTiles: 8, bgStrips: 8 },
+  medium: { steps: 128, lightSteps: 3, bsmSize: 256, scale: 0.3, pattern: 4, marchHz: 15, bsmTiles: 4, bgStrips: 4 },
+  low: { steps: 96, lightSteps: 3, bsmSize: 256, scale: 0.25, pattern: 4, marchHz: 15, bsmTiles: 4, bgStrips: 4 },
 };
 
 /**
@@ -528,8 +533,11 @@ export type PipelineOutput = {
 /** out=layered: the background canvas, drawn when asked on its own context; the browser keeps showing it between. */
 export type BackgroundLayer = {
   resize(width: number, height: number): void;
-  /** Once per frame: draw now (the BG cadence or a reset) or leave the canvas as it is. `frame` = FrameInfo.index. */
-  present(draw: boolean, frame?: number): void;
+  /**
+   * Once per frame: draw now (the BG cadence or a reset) or leave the canvas as it is. `frame` = FrameInfo.index.
+   * T18 `strip`: draw rows i of `of` into a back buffer with the clock at `time`; the last one blits it to the canvas.
+   */
+  present(draw: boolean, frame?: number, strip?: { i: number; of: number; time: number }): void;
   /** Amortised GPU ms per frame (per-draw ms × draws per frame), and the last measured draws (ms). */
   stats(): { gpuMs: number | null; drawMs: number[] };
   /**

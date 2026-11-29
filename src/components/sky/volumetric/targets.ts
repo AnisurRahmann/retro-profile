@@ -111,6 +111,8 @@ export function cloudTargetSize(width: number, height: number, scale: number, bl
 
 /** T11's min/max clip-box pad (REPROJECT_BOX_PAD in reproject.glsl.ts). */
 const REPROJECT_BOX_PAD = 0.5;
+/** T11's bilateral upsample falloff (uRpSharpness in reproject.glsl.ts). */
+export const REPROJECT_SHARPNESS = 4;
 
 /**
  * The temporal settings a pipeline runs (T14): the tier's pattern and march rate, T11's resolve, or a lab override
@@ -118,8 +120,23 @@ const REPROJECT_BOX_PAD = 0.5;
  * `pattern=2|4`, `hz`, `alpha` (history α), `spread` (frames per march), `jit=1` (sub-pixel jitter), `clip=1` (the
  * μ ± γσ box) and `gamma`, `pad` (the min/max box's pad), `driftk` (the detail drift's share of the velocity).
  */
-export function temporalFor(tier: QualityTier): { pattern: 2 | 4; marchHz: number; alpha: number; spread: number; jitter: boolean; clip: number; gamma: number; pad: number; driftK: number } {
-  const t = { pattern: TIERS[tier].pattern, marchHz: TIERS[tier].marchHz, alpha: HISTORY_ALPHA, spread: 0, jitter: false, clip: 0, gamma: 1.25, pad: REPROJECT_BOX_PAD, driftK: 1 };
+export function temporalFor(tier: QualityTier): {
+  pattern: 2 | 4;
+  marchHz: number;
+  alpha: number;
+  spread: number;
+  jitter: boolean;
+  clip: number;
+  gamma: number;
+  pad: number;
+  driftK: number;
+  bsmTiles: number;
+  bsmSize: 512 | 256;
+  bgStrips: number;
+  sharpness: number;
+  sched: "t18" | "t14";
+} {
+  const t = { pattern: TIERS[tier].pattern, marchHz: TIERS[tier].marchHz, alpha: HISTORY_ALPHA, spread: 0, jitter: false, clip: 0, gamma: 1.25, pad: REPROJECT_BOX_PAD, driftK: 1, bsmTiles: TIERS[tier].bsmTiles, bsmSize: TIERS[tier].bsmSize, bgStrips: TIERS[tier].bgStrips, sharpness: REPROJECT_SHARPNESS, sched: "t18" as "t18" | "t14" };
   const q = typeof location === "undefined" ? null : new URLSearchParams(location.search);
   const p = Number(q?.get("pattern"));
   const hz = Number(q?.get("hz"));
@@ -137,6 +154,17 @@ export function temporalFor(tier: QualityTier): { pattern: 2 | 4; marchHz: numbe
   if (pad !== null && pad !== undefined && Number(pad) >= 0) t.pad = Number(pad);
   const dk = q?.get("driftk");
   if (dk !== null && dk !== undefined && Number(dk) >= 0) t.driftK = Number(dk);
+  // T18 (TEMP, its matrix): shadow-map tiles per cascade, and `sched=t14` for T14's schedule (a whole cascade in a
+  // frame of its own, the background only on a frame without one) to compare against.
+  const bt = Number(q?.get("bsmtiles"));
+  if (Number.isInteger(bt) && bt >= 1 && bt <= 64) t.bsmTiles = bt;
+  if (q?.get("sched") === "t14") t.sched = "t14";
+  const bs = Number(q?.get("bsmsize"));
+  if (bs === 256 || bs === 512) t.bsmSize = bs;
+  const bgs = Number(q?.get("bgstrips"));
+  if (Number.isInteger(bgs) && bgs >= 1 && bgs <= 32) t.bgStrips = bgs;
+  const sh = Number(q?.get("sharp"));
+  if (sh > 0 && sh <= 256) t.sharpness = sh;
   return t;
 }
 
@@ -277,6 +305,24 @@ export function createBackgroundLayer(canvas: HTMLCanvasElement, tier: QualityTi
   // T18: measured draws by the renderer's frame index, until drain() hands them over.
   const done: { frame: number; ms: number }[] = [];
   let frame = 0;
+  // T18: a refresh in strips is drawn here and blitted to the canvas after its last strip (the canvas keeps showing
+  // the previous image meanwhile: it isn't touched).
+  let back: { tex: WebGLTexture; fbo: WebGLFramebuffer; w: number; h: number } | null = null;
+  const backFor = (w: number, h: number) => {
+    if (back && back.w === w && back.h === h) return back;
+    if (back) {
+      gl.deleteTexture(back.tex);
+      gl.deleteFramebuffer(back.fbo);
+    }
+    const tex = gl.createTexture()!;
+    gl.bindTexture(gl.TEXTURE_2D, tex);
+    gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RGBA8, w, h);
+    const fbo = gl.createFramebuffer()!;
+    gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0);
+    if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) throw new Error("[vol] bg layer back buffer incomplete");
+    return (back = { tex, fbo, w, h });
+  };
 
   return {
     resize(width, height) {
@@ -285,7 +331,7 @@ export function createBackgroundLayer(canvas: HTMLCanvasElement, tier: QualityTi
         canvas.height = height;
       }
     },
-    present(draw, at) {
+    present(draw, at, strip) {
       frame++;
       while (timer && pending.length && gl.getQueryParameter(pending[0]!.q, gl.QUERY_RESULT_AVAILABLE)) {
         const { q, frame: f } = pending.shift()!;
@@ -305,7 +351,7 @@ export function createBackgroundLayer(canvas: HTMLCanvasElement, tier: QualityTi
       if (q) gl.beginQuery(timer!.TIME_ELAPSED_EXT, q);
       else if (at !== undefined) done.push({ frame: at, ms: NaN });
       gl.useProgram(p);
-      const values = { ...u, uResolution: [canvas.width, canvas.height] } as Record<string, number | number[]>;
+      const values = { ...u, uResolution: [canvas.width, canvas.height], ...(strip ? { uTime: strip.time } : {}) } as Record<string, number | number[]>;
       for (const [name, v] of Object.entries(values)) {
         const l = loc(name);
         if (!l) continue;
@@ -316,10 +362,26 @@ export function createBackgroundLayer(canvas: HTMLCanvasElement, tier: QualityTi
       }
       gl.activeTexture(gl.TEXTURE0 + TEXTURE_UNITS.uBlue);
       gl.bindTexture(gl.TEXTURE_2D, blue);
-      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-      gl.viewport(0, 0, canvas.width, canvas.height);
+      const [w, h] = [canvas.width, canvas.height];
+      const b = strip && strip.of > 1 ? backFor(w, h) : null;
+      gl.bindFramebuffer(gl.FRAMEBUFFER, b ? b.fbo : null);
+      gl.viewport(0, 0, w, h);
+      if (b) {
+        gl.enable(gl.SCISSOR_TEST);
+        const y0 = Math.floor((strip!.i * h) / strip!.of);
+        gl.scissor(0, y0, w, Math.floor(((strip!.i + 1) * h) / strip!.of) - y0);
+      }
       gl.bindVertexArray(vao);
       gl.drawArrays(gl.TRIANGLES, 0, 3);
+      if (b) {
+        gl.disable(gl.SCISSOR_TEST);
+        if (strip!.i >= strip!.of - 1) {
+          gl.bindFramebuffer(gl.READ_FRAMEBUFFER, b.fbo);
+          gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, null);
+          gl.blitFramebuffer(0, 0, w, h, 0, 0, w, h, gl.COLOR_BUFFER_BIT, gl.NEAREST);
+          gl.bindFramebuffer(gl.READ_FRAMEBUFFER, null);
+        }
+      }
       if (q) {
         gl.endQuery(timer!.TIME_ELAPSED_EXT);
         pending.push({ q, frame: at ?? -1 });
@@ -336,6 +398,10 @@ export function createBackgroundLayer(canvas: HTMLCanvasElement, tier: QualityTi
     },
     dispose() {
       pending.forEach((x) => gl.deleteQuery(x.q));
+      if (back) {
+        gl.deleteTexture(back.tex);
+        gl.deleteFramebuffer(back.fbo);
+      }
       gl.deleteProgram(p);
       gl.deleteTexture(blue);
       gl.deleteVertexArray(vao);
@@ -346,7 +412,8 @@ export function createBackgroundLayer(canvas: HTMLCanvasElement, tier: QualityTi
 /** A render target; the canvas is { tex: null, fbo: null }. */
 type Target = { tex: WebGLTexture | null; fbo: WebGLFramebuffer | null; w: number; h: number };
 /** `display` exists in single mode only; in layered mode `bg` is at s_out. */
-type Targets = { march: [Target, Target]; history: [Target, Target]; vel: Target; bg: Target; display: Target | null };
+/** T18: `bgNext` (layered) takes a background refresh's strips while `bg` is shown; swapped after its last strip. */
+type Targets = { march: [Target, Target]; history: [Target, Target]; vel: Target; bg: Target; bgNext: Target | null; display: Target | null };
 
 /**
  * T14: a march in flight. Its strips are drawn over `spread` frames (and then resolved over as many), all with the
@@ -366,12 +433,17 @@ export type VolPipeline = CloudPipeline & { tag?(): string };
  */
 export function createPipeline(gl: WebGL2RenderingContext, tier: QualityTier, output: PipelineOutput = SINGLE_OUTPUT, background: BackgroundLayer | null = null): VolPipeline {
   if (output.gt) return createGtPipeline(gl);
-  const bsm = createBsm(gl, tier);
   // The cloud target's scale: the tier's, or the review's (LabState.scale, T10).
   const scale = output.scale ?? TIERS[tier].scale;
   const layered = output.mode === "layered";
   const sOut = output.sOut ?? scale;
   const temporal = temporalFor(tier);
+  const t14 = temporal.sched === "t14";
+  const bsm = createBsm(gl, tier, t14 ? 1 : temporal.bsmTiles, temporal.bsmSize);
+  // T18: a background refresh in strips (layered only; the single output keeps T14's whole refresh on a frame of its
+  // own), each with the clock of the refresh's first frame, so both canvases swap to one image in the same frame.
+  const bgStrips = layered && !t14 ? temporal.bgStrips : 1;
+  let bgJob: { time: number; strip: number } | null = null;
   const P = temporal.pattern;
   const cycle = P * P;
   let t: Targets | null = null;
@@ -410,7 +482,7 @@ export function createPipeline(gl: WebGL2RenderingContext, tier: QualityTier, ou
   };
   const freeAll = () => {
     if (!t) return;
-    for (const x of [...t.march, ...t.history, t.vel, t.bg, ...(t.display ? [t.display] : [])]) {
+    for (const x of [...t.march, ...t.history, t.vel, t.bg, ...(t.bgNext ? [t.bgNext] : []), ...(t.display ? [t.display] : [])]) {
       gl.deleteTexture(x.tex);
       gl.deleteFramebuffer(x.fbo);
     }
@@ -437,6 +509,7 @@ export function createPipeline(gl: WebGL2RenderingContext, tier: QualityTier, ou
       history: [target(cw, ch, gl.RGBA16F, gl.LINEAR), target(cw, ch, gl.RGBA16F, gl.LINEAR)],
       vel: target(VEL_GRID[0], VEL_GRID[1], gl.RG16F, gl.LINEAR),
       bg: target(ow, oh, gl.RGBA16F, gl.NEAREST),
+      bgNext: layered ? target(ow, oh, gl.RGBA16F, gl.NEAREST) : null,
       display: layered ? null : target(width, height, gl.RGBA8, gl.NEAREST),
     };
     valid = false;
@@ -558,6 +631,7 @@ export function createPipeline(gl: WebGL2RenderingContext, tier: QualityTier, ou
         bgClock.reset();
         bgClock.due(ctx.frame.nowMs);
         marching = resolving = null;
+        bgJob = null;
         marches -= marches % cycle;
         sinceReset = 0;
         for (let i = 0; i < cycle; i++) {
@@ -568,15 +642,26 @@ export function createPipeline(gl: WebGL2RenderingContext, tier: QualityTier, ou
         parts.push("reset");
         swapped = true;
       }
-      // T18: a background refresh (time-based) has its frame to itself: no shadow-map tile, no strips. Every other
-      // frame draws at most one shadow-map tile (TIERS[tier].bsmTiles a cascade, ≤ ~1 ms) beside the march and
-      // resolve strips: the march reads the atlas, and a finished cascade is copied in only between two marches.
-      const bgDue = !reset && bgClock.due(ctx.frame.nowMs);
-      if (!reset && !marching) bsm.commit();
-      const bsmNow = !reset && !bgDue && bsm.update(ctx, false);
+      // T18. T14's rule (`sched=t14`): a stale cascade, whole, has its frame to itself, else the background refresh,
+      // else the strips. T18: a background refresh is drawn in `bgStrips` strips (layered), one a frame beside the
+      // march and resolve strips; every other frame may draw one shadow-map tile (TIERS[tier].bsmTiles a cascade)
+      // beside them. A frame never draws a background strip and a shadow-map tile, and a finished cascade is copied
+      // into the atlas only between two marches. With one strip (the single output) the refresh frame draws nothing else.
+      let bsmNow: boolean;
+      let bgDue: boolean;
+      if (t14) {
+        bsmNow = !reset && bsm.update(ctx, false) && bsm.commit();
+        bgDue = !reset && !bsmNow && bgClock.due(ctx.frame.nowMs);
+        if (bgDue) bgJob = { time: ctx.frame.time, strip: 0 };
+      } else {
+        if (!reset && !bgJob && bgClock.due(ctx.frame.nowMs)) bgJob = { time: ctx.frame.time, strip: 0 };
+        bgDue = !reset && bgJob !== null;
+        if (!reset && !marching) bsm.commit();
+        bsmNow = !reset && !bgDue && bsm.update(ctx, false);
+      }
       if (bsmNow) parts.push("bsm");
       if (bgDue) parts.push("bg");
-      if (!reset && !bgDue) {
+      if (!reset && !(bgDue && bgStrips === 1) && !(t14 && bsmNow)) {
         if (!marching && clock.due(ctx.frame.nowMs)) marching = newJob(ctx, temporal.jitter);
         if (resolving) {
           ctx.mark?.("resolve");
@@ -606,12 +691,13 @@ export function createPipeline(gl: WebGL2RenderingContext, tier: QualityTier, ou
       const marched = swapped;
       tag = parts.join("+");
       if (reset) pass(ctx, "velocity", VELOCITY_MAIN, t!.vel, { uRpDriftK: temporal.driftK });
-      const dt = { uRpDt: Math.max(0, ctx.frame.time - resolvedAt) };
+      const dt = { uRpDt: Math.max(0, ctx.frame.time - resolvedAt), uRpSharpness: temporal.sharpness };
       if (!layered) {
         if (reset || bgDue) {
           if (!reset) ctx.mark?.("bg");
           pass(ctx, "background", BACKGROUND_MAIN, t!.bg);
           pass(ctx, "display", DISPLAY_MAIN, t!.display!);
+          bgJob = null;
         }
         // hold: nothing changed since the last drawn frame, so the canvas keeps showing it.
         if (output.hold && !reset && !marched) return;
@@ -619,13 +705,26 @@ export function createPipeline(gl: WebGL2RenderingContext, tier: QualityTier, ou
         pass(ctx, "composite", COMPOSITE_MAIN, { tex: null, fbo: null, w: ctx.width, h: ctx.height }, dt);
         return;
       }
-      // Layered: a background frame draws no strips and no shadow-map tile, so no frame pays for both.
-      const bgNow = reset || bgDue;
-      if (bgNow) {
-        if (!reset) ctx.mark?.("bg");
+      // Layered: the reset draws both canvases' backgrounds whole; a refresh draws strip i of each into its back buffer,
+      // and the last strip swaps both (the cloud context's bg target, the background canvas) in this frame.
+      let bgNow = reset;
+      if (reset) {
         pass(ctx, "background", BACKGROUND_MAIN, t!.bg);
-      }
-      background?.present(bgNow, ctx.frame.index);
+        background?.present(true, ctx.frame.index);
+      } else if (bgDue && bgJob) {
+        const j = bgJob;
+        ctx.mark?.("bg");
+        const nx = t!.bgNext!;
+        scissor(bgStrips > 1 ? rows(nx.h, j.strip, bgStrips) : null, nx.w);
+        pass(ctx, "background", BACKGROUND_MAIN, nx, {}, { uTime: j.time });
+        scissor(null, 0);
+        background?.present(true, ctx.frame.index, { i: j.strip, of: bgStrips, time: j.time });
+        if (++j.strip >= bgStrips) {
+          [t!.bg, t!.bgNext] = [nx, t!.bg];
+          bgJob = null;
+          bgNow = true;
+        }
+      } else background?.present(false, ctx.frame.index);
       if (output.hold && !reset && !marched && !bgNow) return;
       const [ow, oh] = layeredSize(ctx.width, ctx.height, sOut);
       ctx.mark?.("layered");
@@ -688,8 +787,8 @@ export function bsmStale(drawn: { light: Vec3; at: [number, number] } | null, li
   return Math.hypot(dx, dz) > BSM_DRIFT_TEXELS * texelKm;
 }
 
-function createBsm(gl: WebGL2RenderingContext, tier: QualityTier) {
-  const n = TIERS[tier].bsmSize;
+function createBsm(gl: WebGL2RenderingContext, tier: QualityTier, tileCount = TIERS[tier].bsmTiles, size: number = TIERS[tier].bsmSize) {
+  const n = size;
   const tex = gl.createTexture()!;
   gl.bindTexture(gl.TEXTURE_2D, tex);
   gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RGBA16F, 3 * n, n);
@@ -708,7 +807,7 @@ function createBsm(gl: WebGL2RenderingContext, tier: QualityTier) {
   // T18: a stale cascade is redrawn here in TIERS[tier].bsmTiles row tiles (one a frame), every tile with the light,
   // field offset and clock of its first, then copied into the atlas between two marches (commit): the march never
   // reads a half-drawn cascade, and no frame carries a whole one.
-  const tiles = Math.max(1, Math.min(n, TIERS[tier].bsmTiles));
+  const tiles = Math.max(1, Math.min(n, tileCount));
   const scratch = gl.createTexture()!;
   gl.bindTexture(gl.TEXTURE_2D, scratch);
   gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RGBA16F, n, n);
