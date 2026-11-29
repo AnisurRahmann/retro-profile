@@ -901,3 +901,18 @@ covered; photos for the model error; B's ground truth (a resumable GT, T12 R0). 
 (finer shape tile or tricubic reads, re-render every GT), lobes in dark bellies, C's horizon rows, B's pill cloud and
 flat backlit fills, the 4×4 staircase on outlines, shadow-map/background frames over 8 ms.
 <!-- /M3 -->
+
+<!-- T16 -->
+## T16: directional sky light, CIE overcast, fireflies (`vol/T16-sky-light`, hand-off `handoffs/T16.md`)
+
+| # | Task | Status | Evidence |
+| --- | --- | --- | --- |
+| 1 | Sky light from 9 RGB L2 SH, irradiance-convolved, E(n_eff)/π | **DONE** | `sky-sh.ts`, 10 unit tests (π·L, +x > −x, projection within 2%); CPU sky vs GPU mean \|Δ\| ≤ 0.76% |
+| 1b | B: shaded bodies 220–290°, sat < 0.25, rims warm, no body in 15–45° | **PARTIAL** | g0–g2 242–266° ✓; g3–g4 327–343°, g5 20° ✗; sat 0.27–0.39 ✗; rims 22–34° ✓. No GT (context lost) |
+| 1c | A / A-away: bodyStd and base/top within 10% | **DONE** | A −1.2% / +0.6%; A-away −2.7% / +0.8% |
+| 2 | C overcast against CIE | **PARTIAL** | (10–20°)/zenith 0.85 → 0.57 (CIE 0.51; target 0.30–0.45 ✗, #271); zenith 1.18× A's clear horizon ✓ |
+| 3 | Fireflies: source, fix | **DONE** | short march toward the sun; τ floor 0.9 × BSM (#272); C vs GT: 646 → 0 px over 1.1 × p99.9 |
+| 4 | cloudAtSun A, B (3 runs) | **DONE** | e2e 9/9 incl. lab-smoke |
+| 5 | Shots, GTs, pairs, `lab:gpu` | **DONE** (B GT ✗) | `.shots/volumetric-lab/T16/`, `gt/pair-C.png`, `gpu.json`; desktop still over budget (#274) |
+| 6 | Gates, docs | **DONE** | typecheck, lint, test, build, check:bundle green; DECISIONS #266–#275 |
+<!-- /T16 -->

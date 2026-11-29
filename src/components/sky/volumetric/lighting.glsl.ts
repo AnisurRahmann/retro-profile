@@ -32,16 +32,18 @@ const float LIGHTING_G_MIX = 0.5;
 const float LIGHTING_STEP0_LO = 0.05;
 const float LIGHTING_STEP0_HI = 0.1;
 const float LIGHTING_GROWTH = 2.0;
+// T16: the light's optical depth never falls below this × the shadow map's estimate of the whole path from the sample.
+const float LIGHTING_TAU_FLOOR = 0.9;
 // Without a shadow map (a light below ~3°, or outside the cascades): this many shape-only steps, from STEP_FAR km.
 const int LIGHTING_FAR_STEPS = 4;
 const float LIGHTING_STEP_FAR = 0.25;
 // takram's beer-powder: × (1 − SCALE · e^(−σ · KM)) (powderScale 0.8, powderExponent 150 m).
 const float LIGHTING_POWDER_SCALE = 0.8;
 const float LIGHTING_POWDER_KM = 0.15;
-// takram's sky light: E_sky / 4π × (0.5 + 0.5 h) × SKY_SCALE. E_sky is π × the cosine-weighted mean of the gradient
-// over the upper hemisphere: 0.029 horizon + 0.448 mid + 0.523 zenith (skyGradient's bands, integrated).
-const float LIGHTING_SKY_SCALE = 1.0;
-const vec3 LIGHTING_SKY_W = vec3(0.029, 0.448, 0.523);
+// Sky light (T16): E(n_eff) / π × SKY_SCALE × (0.5 + 0.5 h), E from the sky's SH (uSkySH*, sky-sh.ts) toward
+// n_eff = normalize(up · h + (−rd) · (1 − h)). SKY_SCALE 0.25 keeps takram's 1/(4π) (E_sky / 4π × (0.5 + 0.5 h)):
+// for an even sky the tops get what T12's fixed cosine-weighted mean gave them.
+const float LIGHTING_SKY_SCALE = 0.25;
 // takram's ground bounce: albedo 0.3, 2 steps toward the ground (50 m, then 100 m).
 const float LIGHTING_GROUND_ALBEDO = 0.3;
 const float LIGHTING_GROUND_SCALE = 1.0;
@@ -56,6 +58,8 @@ const float LIGHTING_DIFFUSE = 0.0;
 const float LIGHTING_DIFFUSE_STRATUS = 1.0;
 const float LIGHTING_DIFFUSE_G = 0.8;
 const float LIGHTING_DIFFUSE_NEUTRAL = 0.5;
+// T16: how much of CIE's view-angle falloff the diffuse term takes (1 = all of it).
+const float LIGHTING_DIFFUSE_LIMB = 1.0;
 // Aerial perspective: e-folding distance (km) of the humid Sylhet haze between the camera and the clouds. The haze
 // takes the horizon's colour in the ray's azimuth (with the aureole), not the gradient at the ray's elevation.
 const float LIGHTING_HAZE_KM = 16.0;
@@ -185,8 +189,11 @@ float lightingLightDepth(vec3 p, vec3 l) {
   if (far < 0.0) {
     float c2;
     far = lightingShortMarch(p + l * covered, l, LIGHTING_STEP_FAR, LIGHTING_FAR_STEPS, 3.0, c2);
+    return tau + far;
   }
-  return tau + far;
+  // T16: the short march's 3 point samples can all land in the detail's holes, and a deck's τ of 30–120 then reads a
+  // few: a firefly. The shadow map's own estimate of the whole path (smooth, mean extinction × depth) floors it.
+  return max(tau + far, LIGHTING_TAU_FLOOR * bsmOpticalDepth(p, 0.0));
 #endif
 }
 
@@ -200,9 +207,22 @@ float lightingGroundDepth(vec3 p, vec3 up) {
 #endif
 }
 
-// π × the cosine-weighted mean of the sky gradient over the upper hemisphere.
-vec3 lightingSkyIrradiance() {
-  return LIGHTING_PI * (uHorizonCol * LIGHTING_SKY_W.x + uMid * LIGHTING_SKY_W.y + uZenith * LIGHTING_SKY_W.z);
+// T16: the sky's cosine-weighted irradiance E(n) toward the unit normal n, from the 9 L2 SH coefficients sky-sh.ts
+// projects (the gradient, glow and aureole above the horizon; 0 below). Clamped: L2 rings under a bright band.
+vec3 lightingSkyIrradiance(vec3 n) {
+  vec3 e = uSkySH0 * 0.282095
+    + 0.488603 * (uSkySH1 * n.y + uSkySH2 * n.z + uSkySH3 * n.x)
+    + 1.092548 * (uSkySH4 * (n.x * n.y) + uSkySH5 * (n.y * n.z) + uSkySH7 * (n.x * n.z))
+    + uSkySH6 * (0.315392 * (3.0 * n.z * n.z - 1.0))
+    + uSkySH8 * (0.546274 * (n.x * n.x - n.y * n.y));
+  return max(e, vec3(0.0));
+}
+
+// T16: the normal a sample's sky light comes through: the zenith for the tops (w = the height fraction), the
+// camera's side (−rd) for the sides and base it shows the camera, the sky behind the camera.
+vec3 lightingSkyNormal(vec3 up, vec3 rd, float w) {
+  vec3 n = up * w - rd * (1.0 - w);
+  return dot(n, n) > 1e-8 ? normalize(n) : up;
 }
 
 vec3 cloudRadiance(vec3 p, vec3 rd, float density) {
@@ -222,12 +242,17 @@ vec3 cloudRadiance(vec3 p, vec3 rd, float density) {
   float diffuseT = 1.0 / (1.0 + 0.75 * tauL * (1.0 - LIGHTING_DIFFUSE_G));
   float diffuse = mix(LIGHTING_DIFFUSE_STRATUS, LIGHTING_DIFFUSE, smoothstep(0.0, 0.5, w.g));
   vec3 diffuseCol = mix(lightCol, vec3(dot(lightCol, vec3(0.2126, 0.7152, 0.0722))), LIGHTING_DIFFUSE_NEUTRAL);
-  radiance += diffuseCol * max(diffuseT - exp(-tauL), 0.0) * (0.25 / LIGHTING_PI) * diffuse;
+  // T16: light diffusing out of a thick deck's base is limb-darkened, CIE's overcast (1 + 2·cos θ) / 3 (θ from the
+  // zenith; Eddington's (1 + 1.5 μ) / 2.5 is within 6%): 1 overhead, 1/3 toward the horizon.
+  float mu = clamp(dot(rd, up), 0.0, 1.0);
+  float limb = mix(1.0, (1.0 + 2.0 * mu) / 3.0, LIGHTING_DIFFUSE_LIMB);
+  radiance += diffuseCol * max(diffuseT - exp(-tauL), 0.0) * (0.25 / LIGHTING_PI) * diffuse * limb;
 
-  // Sky light (takram's crude gradient, better than none in the shadows) and the ground's bounce.
-  vec3 sky = lightingSkyIrradiance();
-  radiance += sky * (0.25 / LIGHTING_PI) * (0.5 + 0.5 * h) * LIGHTING_SKY_SCALE;
-  vec3 ground = sky + (1.0 - uCoverage) * lightCol * max(dot(l, up), 0.0);
+  // Sky light by direction (T16): E(n_eff) / π × SKY_SCALE, graded by height as takram does; the ground's bounce
+  // takes the sky's irradiance on a level ground, E(up).
+  vec3 sky = lightingSkyIrradiance(lightingSkyNormal(up, rd, h));
+  radiance += sky / LIGHTING_PI * LIGHTING_SKY_SCALE * (0.5 + 0.5 * h);
+  vec3 ground = lightingSkyIrradiance(up) + (1.0 - uCoverage) * lightCol * max(dot(l, up), 0.0);
   float tauG = lightingGroundDepth(p, up);
   radiance += LIGHTING_GROUND_ALBEDO / LIGHTING_PI * ground * exp(-tauG) * (0.25 / LIGHTING_PI) * LIGHTING_GROUND_SCALE;
   radiance += vec3(0.75, 0.82, 1.0) * moonW * 0.03;
@@ -244,6 +269,10 @@ vec4 applyAerial(vec4 cloud, vec3 rd, float dist) {
   float f = 1.0 - exp(-dist / LIGHTING_HAZE_KM);
   // The haze in front of the cloud fills its covered fraction with the horizon's colour in that azimuth.
   vec3 air = skyGradient(normalize(vec3(rd.x, min(max(rd.y, 0.0), LIGHTING_HAZE_EL), rd.z)));
+  // T16: at sunrise and sunset the warm horizon is forward scattering, which an elevated ray at a wider angle to the
+  // sun doesn't get: with the glow, the haze takes the sky's colour at the ray's own elevation.
+  float glow = backgroundGlow();
+  if (glow > 0.001) air = mix(air, skyGradient(normalize(vec3(rd.x, max(rd.y, 0.0), rd.z))), glow);
   float overcast = smoothstep(LIGHTING_OVERCAST_LO, LIGHTING_OVERCAST_HI, uCoverage);
   air = mix(air, vec3(dot(air, vec3(0.2126, 0.7152, 0.0722)) * LIGHTING_OVERCAST_HAZE), overcast);
   vec3 haze = air * (1.0 - cloud.a);

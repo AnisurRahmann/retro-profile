@@ -4,6 +4,7 @@
  */
 import { forcedCellFor } from "@/lib/sky/volumetric/sun-cell";
 import { sceneFor } from "@/lib/sky/volumetric/scene";
+import { createSkySh, skyShInputFor } from "@/lib/sky/volumetric/sky-sh";
 import { createWeatherMap } from "@/lib/sky/volumetric/weather-map";
 import { assembleFragment, VERTEX_SHADER } from "./assemble";
 import { debugView, registerDebugView } from "./debug-views";
@@ -24,6 +25,7 @@ import {
   type FrameTime,
   type LabScene,
   type LabState,
+  type Vec3,
   type NoiseTextures,
   type PassContext,
   type PipelineOutput,
@@ -73,7 +75,7 @@ function link(gl: WebGL2RenderingContext, fs: string): WebGLProgram {
 
 const INT_UNIFORMS = new Set(Object.entries(CLOUD_UNIFORMS).filter(([, t]) => t === "int").map(([n]) => n));
 
-function uniformsFor(scene: LabScene, s: LabState, w: WeatherMap, frame: FrameInfo, width: number, height: number): CloudUniforms {
+function uniformsFor(scene: LabScene, s: LabState, w: WeatherMap, frame: FrameInfo, width: number, height: number, sky: Vec3[]): CloudUniforms {
   return {
     uResolution: [width, height],
     uViewport: [width, height],
@@ -104,6 +106,8 @@ function uniformsFor(scene: LabScene, s: LabState, w: WeatherMap, frame: FrameIn
     uStarSeed: scene.stars.seed,
     uStarWarm: scene.stars.warm,
     uStarCool: scene.stars.cool,
+    // T16 (#266): the sky's irradiance SH, recomputed on setState and at most once a minute otherwise.
+    ...(Object.fromEntries(sky.map((c, k) => [`uSkySH${k}`, c])) as Pick<CloudUniforms, `uSkySH${0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8}`>),
     uCoverage: s.cov,
     uCloudType: CLOUD_TYPE_VALUE[s.type],
     uPrecip: s.precip,
@@ -262,6 +266,7 @@ export async function startRenderer(canvas: HTMLCanvasElement, initial: LabState
   let state = review.state(fitState(initial));
   let tier: QualityTier = resolveTier(state.tier, { coarsePointer: coarse });
   let scene = sceneFor(state);
+  const skySh = createSkySh();
   let noise: NoiseTextures = await createNoiseTextures(gl, tier);
   let weather: WeatherMap | null = null;
   const weatherParams = (): WeatherMapParams => ({ ...scene.weather, forcedCell: forcedCellFor(state, scene, weather?.offset ?? [0, 0]) });
@@ -423,7 +428,7 @@ export async function startRenderer(canvas: HTMLCanvasElement, initial: LabState
       weather!.setParams(weatherParams());
     }
     const info: FrameInfo = { nowMs: now, dt, time, index: index++ };
-    uniforms = uniformsFor(scene, state, weather!, info, width, height);
+    uniforms = uniformsFor(scene, state, weather!, info, width, height, skySh.get(skyShInputFor(scene, state.cov), now));
 
     // GPU time: one query per frame, read back when the result is available (a few frames later).
     while (timer && pending.length && gl.getQueryParameter(pending[0]!.q, gl.QUERY_RESULT_AVAILABLE)) {
@@ -519,6 +524,7 @@ export async function startRenderer(canvas: HTMLCanvasElement, initial: LabState
         pipeline.resize(width, height);
       }
       scene = sceneFor(next);
+      skySh.get(skyShInputFor(scene, next.cov), performance.now(), true);
       weather!.setParams(weatherParams());
       // A new scene: drop the reprojection history and refill the background caches (T7).
       pipeline.invalidate();
