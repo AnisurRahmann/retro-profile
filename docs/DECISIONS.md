@@ -724,6 +724,62 @@ in the number range the conductor reserved for it (#230–#239).
      lattice before the history settles, C's horizon rows, B's flat "pill" cloud and opaque disc crossing, and mobile
      high's edge staircase. Model error is pending: there are no photos. Details: `TASKS.md` M3.
 
+## Volumetric clouds lab: T16 directional sky light, CIE overcast, fireflies (2026-11-29)
+
+266. **Sky light by direction: 9 RGB L2 spherical harmonics, projected on the CPU.** `src/lib/sky/volumetric/sky-sh.ts`
+     ports `skyGradient` (gradient, glow, T16's anti-sun horizon, T10's aureole; 0 below the horizon, which is the
+     ground bounce's), projects it onto 1024 Fibonacci directions (256 left the peaked aureole's share 2–4% off), and
+     convolves to irradiance (band weights π, 2π/3, π/4). Uniforms `uSkySH0..8` (types.ts); the renderer recomputes
+     them on every `setState` and otherwise at most once a minute when the input changes (`createSkySh`; < 1 ms).
+     `renderer.ts` is outside T16's list: 6 lines (the import, the cache, the uniforms, the `setState` refresh), like
+     T12's #226. Tests (`vol-sky-sh.test.ts`): a constant sky gives π·L everywhere; a +x-bright sky lights +x > −x; the
+     1024-point projection matches a 400k-point one within 2% for A, B and C; every GLSL literal it mirrors is pinned.
+     L2 truncation against the exact cosine integral: ≤ 6% per channel on A and C; on B the thin horizon band (100× the
+     zenith) rings +26% into the zenith normal's red (≤ 3% elsewhere).
+267. **The sky term: E(n_eff) / π × 0.25 × (0.5 + 0.5 h)**, n_eff = normalize(up · h + (−rd)(1 − h)): tops see the
+     zenith sky, the sides and base the camera shows see the sky behind the camera. `LIGHTING_SKY_SCALE` 0.25 keeps
+     takram's E/4π and its height grading, so an even sky lights the tops exactly as T12's fixed mean did
+     (`LIGHTING_SKY_W` removed). The ground bounce takes E(up).
+268. **B's orange fill was the aerial perspective, not the sky light** (the brief's cause was wrong). T12's fixed sky
+     mean at 16:45 is blue (≈ 0.028, 0.038, 0.114, hue 225°). On B's model reference (DPR 1), shaded bodies: baseline hue
+     22–28°, sat 0.67–0.76; haze off 256–342°; sun off 22–27°; sky off 29–30° (more orange); ground off unchanged.
+     `applyAerial` hazed every cloud toward the sun-side horizon colour (with the glow) at ≤ 2° elevation, whatever the
+     ray's elevation, and at dusk that colour is 30–50× a shaded body.
+269. **A cool anti-sun horizon at sunrise and sunset** (`background.glsl.ts`, outside T16's list; T15 doesn't touch it).
+     The brief assumed one; the gradient was sunset orange in every azimuth, so a directional sky light lit B's sides
+     orange-red (hue 357–18° with the haze off). With the glow only (sun −8° → 10°): (1 − cos Δaz)/2 from 0.25 to 0.85
+     turns the horizon from `uHorizonCol` to `uMid` × 1.6 with 0.3 of `uHorizonCol` left in (blue-violet, the Belt of
+     Venus' warmth). No new hex. By day nothing changes (A, C identical). `sky-sh.ts` mirrors it; the test pins it.
+270. **At dusk the haze takes the sky's colour at the ray's own elevation** (mixed in by the glow curve; by day #224
+     holds unchanged). The warm horizon is forward scattering, which an elevated ray at a wider angle to the sun
+     doesn't get. Tried and dropped: takram's height haze (1 km scale height): A's bodyStd fell 0.172 → 0.152 (more flat,
+     distant clouds survived the thinner haze into the metric's segmentation, 344k → 467k cloud px), outside the 10%.
+271. **C: CIE's overcast falloff on the stratus diffuse term**, × (1 + 2μ)/3, μ = rd · up (`LIGHTING_DIFFUSE_LIMB` 1):
+     light leaving a thick deck's base is limb-darkened (Eddington's (1 + 1.5μ)/2.5 is within 6%). The deck was flat:
+     10–20° over zenith 0.85 (linear luminance), now 0.57; the zenith is unchanged (factor 1). The brief's 0.3–0.45
+     is below CIE's own value for that band (0.51 mean over 10–20° before haze); 1.35× CIE still reads 0.47 (the haze
+     holds the low bands up), so T16 keeps the physical factor and reports the miss. The sun term is ~99% of C.
+272. **Fireflies: the short march toward the sun.** Switched off one at a time on C's real-time frame (DPR 1, frozen):
+     secondary march off → 0 specks (37 before), BSM lookup off → 470, ground bounce off → unchanged. Its 3 jittered
+     point samples (50 m → 400 m) spread a deep deck's τ widely; through the octaves and the two-stream term a low τ is
+     a bright sample, and the real-time history (4 frames) doesn't average it out. Fix at the source: the light's τ
+     never falls below 0.9 × the shadow map's smooth estimate of the whole path from the sample
+     (`LIGHTING_TAU_FLOOR`). A floor of 0.5 changed nothing (the tail isn't holes, it's spread). C: 0 specks, 0 px
+     above 1.1 × the reference's p99.9 (worst 1.05×); the reference's mean −0.8%; A and A-away within 3% (T16 hand-off).
+273. **B after T16: partial.** Shaded bodies on the upper crops moved from 22–24° (orange) to 242–266° (blue-violet);
+     the lower crops sit at 327–343° and the lower right at 20° (low cloud inside the glow, 20–40 km of haze toward the
+     sunset); saturation 0.27–0.39 everywhere, against < 0.25. Rims stay warm (22–34°). Not tuned further: the rest is
+     the anti-sun sky's colour, a look decision for the sky (`background.glsl.ts`), not lighting. Judged from real time
+     and the model reference only: B's GT loses its WebGL context even at 720×450 DPR 1 with the watchdog off.
+274. **GPU cost of T16:** one SH evaluation (9 MADs) and a second shadow-map fetch (the τ floor) per lit sample. B
+     desktop high +0.57 ms over M3 (4.07 → 4.64 layered), every other cell within the ±0.5 ms noise; C is cheaper
+     than M3 (3.16 → 2.63). Desktop stays over budget as in M3 (#254); mobile low with comp stays under 3 ms.
+275. **How T16 measured:** everything at 1440×900 DPR 1, frozen (`freeze=1`); ground truths `gt=1` on an idle machine
+     with Chrome's GPU watchdog off; the zenith band via a temporary camera-pitch hook (65°), reverted before the
+     commit; fireflies = pixels above 1.1 × the GT's p99.9 per crop of the 3×2 grid, plus 7×7-median specks; body
+     hue = pixels with T < 0.1 at or below the crop's median luma. The probes live in `.scratch/t16/` (not committed).
+     C against its GT: 0 px over (646 before the fix), frame mean +1.4%, zenith +18% (the two-stream term).
+
 ## Volumetric clouds lab: T17 review tooling, seed sweep, ground-truth runner, tier consistency (2026-11-29)
 
 The detail is in `docs/volumetric/TASKS.md` (T17) and `docs/volumetric/handoffs/T17.md`. T17 wrote this section itself,
@@ -800,3 +856,62 @@ in the number range the conductor reserved for it (#276–#285).
      are outside `tsc`'s include (T9 R3). A new file, so it collides with no task; the conductor can drop it.
 284. **`LabState.seed` needed no change.** The task's conditional did not fire: `seed` was already a URL parameter (int32,
      default 1, round-tripped in `vol-lab-state.test.ts`) and `sceneFor` already passes it to `WeatherMapParams.seed`.
+
+## Volumetric clouds lab: T18 frame-time spikes, outline quality, budget (2026-11-29)
+
+286. **T18 merges T15 and T16 as committed, though neither is done.** The precondition failed (T15: no handoff on
+     `vol/T15-noise-scale`, commit marked partial; T16: handoff says partial). The owner chose to merge anyway. T15's
+     session was still live, so its uncommitted work in `../rp-T15` (handoff, DECISIONS #256–#265, a `gt.ts` change,
+     `tsconfig.json`) stays out: merge `vol/T15-noise-scale` again once it lands. Both merges were textually clean;
+     T15's `NOISE_SIZE` and T16's `uSkySH0..8` are independent and kept as written. T18's perf work is not started.
+287. **Per-pass GPU timing is opt-in and debug-only** (`&passes=1`; `SEGMENTS` behind renderer.ts's own `DEBUG`
+     constant, #120). `PassContext.mark(label)` ends the frame's running timer query and starts one for the pass
+     (queries can't nest); the background canvas reports its draws by frame (`BackgroundLayer.drain`). `__vol` gets
+     `passTimes` (per pass), `frameStats` (both canvases per frame: mean, p99, max, frames over 8 ms) and `spikes`
+     (the 12 slowest frames, by pass). **Split queries do not add up on ANGLE/Metal:** A high read 5.37 ms with one
+     query a frame and 9.54 ms split, so per-pass values show where time goes, never the budget; `frameStats`
+     without `passes=1` (one query a frame + the background canvas) is the budget's per-frame number.
+288. **What lands in M3's 14–18 ms frames: shadow-map cascades, then the background refresh.** T14's schedule,
+     desktop high, one query a frame: a whole-cascade frame costs A 10–24 ms, B 23–37 ms (the far cascade dearest
+     per draw); a background frame 11–21 ms over both canvases; march + resolve strip frames 3–6 ms. (Measured with
+     the GPU shared with a browser tab; T14 read the same order at 1.4× less.)
+289. **The schedule (T18):** a stale cascade is drawn in `TIERS[tier].bsmTiles` row tiles, one a frame, into a scratch
+     target with its first frame's light, field offset and clock, and blitted into the atlas only between two marches;
+     a tile may share a frame with march/resolve strips. A background refresh (layered) is drawn in `bgStrips` row
+     strips into back buffers on both canvases with one clock and swapped in one frame. A frame never draws a
+     background strip and a shadow-map tile; when both want one they take turns. Refresh triggers unchanged (T12:
+     0.5 texel, 0.1°); the single output keeps T14's whole refresh on a frame of its own. `sched=t14`, `bsmtiles`,
+     `bgstrips`, `bsmsize`, `sharp` are TEMP lab overrides for the comparison (with T14's, #247). **Conflict, for the
+     owner:** at T12's triggers the shadow map's total work on high is ~1.2–1.8 ms per frame (A–B, wind 15), so a
+     ≤ ~1 ms-per-frame cap means cascades lag their trigger instead of meeting it; at 16 tiles, sharing frames with
+     the background strips, a cascade lands 16–32 frames (0.3–0.5 s) after its trigger.
+290. **Outline comparison (A, 1440×900; reference = the scale-1 mean, `scale=1&reproject=0&accum=64`, because T15's
+     ground truths are not on its branch).** None of (a) 4×4@0.5, (b) 2×2@tier scale, (c) 4×4 + sharpness 8–24 and a
+     wider variance clip passes every criterion on any tier: **p99 ≤ 10% fails everywhere** (best 15.9%), and **the
+     lattice ≤ 0.0070 is unreachable on T15's field: the reference itself reads 0.0082 (0.5 grid) to 0.0178 (0.25)**.
+     Read against the reference on the same grid, the sharper configurations (a, b) add ~25% lattice and are the only
+     ones with every crop's mean |ΔL| ≤ 3%; the softer (base, c) add none and miss ΔL. Sharpness alone moves little
+     (edge 3.67 → 3.49, ΔL unchanged). M4: restate the lattice gate relative to a reference.
+291. **Tier configurations, chosen on quality with T14's costs** (the owner chose not to wait for a quiet GPU):
+     high **2×2 @ 0.35** (edge 2.83 vs ref 2.10, ΔL 1.35 / worst 2.37%; T14 ~5.4 ms + 0.5 for the spread, about (a)'s
+     5.9 with better ΔL and edges); medium **4×4 @ 0.3** unchanged (the only desktop configuration T14 measured under
+     4.0 ms; its worst crop misses ΔL, 4.46%); low **4×4 @ 0.25** unchanged. Low at 0.35 is better (worst crop 5.38 →
+     3.83%, lattice 1.05× ref; T14 2.60 ms mobile) but moves e2e `lab-cloud-at-sun` "B: cloudAtSun=edge" (run at
+     tier low) past its bound, edge centre 0.652 against < 0.651, 3/3: the forced edge (sun-cell.ts, T8/T15) is tuned
+     to 0.25's reconstruction. Retune the edge (T15's file) or the band (an assertion change), then take 0.35. 2×2 @
+     0.25 spread would be ~3.06 ms. All three: unverified by a T18 `lab:gpu`.
+292. **High keeps a 512 shadow map.** 256 would cut its work ~8× (4× per draw, half the triggers), but costs B mean
+     |ΔL| 0.82 → 1.43% and its worst crop 2.27 → 4.22%.
+293. **Auto starts desktop on medium** (`resolveTier`): T14's best desktop-high configuration was 4.62 ms mean
+     against the 4.0 budget, and T18's schedule moves work between frames without removing it. High is an explicit
+     choice. Coarse pointers stay on medium (mobile medium was ~3.2 ms with the compositor in T14: over 3, for M4).
+294. **GPU_TARGETS is the owner's budget** (desktop mean 4 / p99 6 / max 8 ms, mobile mean 3 / max 8, + compositor);
+     `lab:gpu` prints both-canvas `f.p99` / `f.max` and names the limits missed (`OVER mean|p99|max`), and judges
+     desktop medium by the desktop budget.
+295. **T18's GPU numbers are pending.** The GPU was shared all session (T15's ground-truth renders until 09:08, then
+     a browser tab at 60–130% CPU): every timer segment read 6–8 ms whatever it drew, so per-tile and per-strip costs,
+     the budget verdict and the 8 ms cap are unverified; the owner chose to finish without them. Rerun on a quiet GPU:
+     `LAB_URL=… pnpm lab:gpu` and `.scratch/t18/passes.mts` (T18 vs `sched=t14`). Also for M4: T15's
+     `vol-gt.test.ts` "debug rects" test runs ~4 s against vitest's 5 s timeout (timed out once under load); and the
+     model hash (T17) keys on `reproject.glsl.ts`, which the ground truth doesn't use, so T18's uniform re-keys every
+     ground truth. T18 also filtered the hash to GLSL_CONTRACT modules (T15's `debug-views.glsl.ts` broke T17's test).

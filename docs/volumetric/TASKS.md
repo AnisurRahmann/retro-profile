@@ -903,6 +903,21 @@ covered; photos for the model error; B's ground truth (a resumable GT, T12 R0). 
 flat backlit fills, the 4×4 staircase on outlines, shadow-map/background frames over 8 ms.
 <!-- /M3 -->
 
+<!-- T16 -->
+## T16: directional sky light, CIE overcast, fireflies (`vol/T16-sky-light`, hand-off `handoffs/T16.md`)
+
+| # | Task | Status | Evidence |
+| --- | --- | --- | --- |
+| 1 | Sky light from 9 RGB L2 SH, irradiance-convolved, E(n_eff)/π | **DONE** | `sky-sh.ts`, 10 unit tests (π·L, +x > −x, projection within 2%); CPU sky vs GPU mean \|Δ\| ≤ 0.76% |
+| 1b | B: shaded bodies 220–290°, sat < 0.25, rims warm, no body in 15–45° | **PARTIAL** | g0–g2 242–266° ✓; g3–g4 327–343°, g5 20° ✗; sat 0.27–0.39 ✗; rims 22–34° ✓. No GT (context lost) |
+| 1c | A / A-away: bodyStd and base/top within 10% | **DONE** | A −1.2% / +0.6%; A-away −2.7% / +0.8% |
+| 2 | C overcast against CIE | **PARTIAL** | (10–20°)/zenith 0.85 → 0.57 (CIE 0.51; target 0.30–0.45 ✗, #271); zenith 1.18× A's clear horizon ✓ |
+| 3 | Fireflies: source, fix | **DONE** | short march toward the sun; τ floor 0.9 × BSM (#272); C vs GT: 646 → 0 px over 1.1 × p99.9 |
+| 4 | cloudAtSun A, B (3 runs) | **DONE** | e2e 9/9 incl. lab-smoke |
+| 5 | Shots, GTs, pairs, `lab:gpu` | **DONE** (B GT ✗) | `.shots/volumetric-lab/T16/`, `gt/pair-C.png`, `gpu.json`; desktop still over budget (#274) |
+| 6 | Gates, docs | **DONE** | typecheck, lint, test, build, check:bundle green; DECISIONS #266–#275 |
+<!-- /T16 -->
+
 <!-- T17 -->
 ### T17: seed sweep, ground-truth runner, tier consistency
 
@@ -970,3 +985,20 @@ sits outside the ownership list. `lab-state.ts` is untouched: `LabState.seed` wa
 - B's ground truth still loses its context; `pnpm lab:gt` names it by default, so `pnpm lab:gt A A-away C` or `--keep-going`.
 - The model hash does not cover the viewport: a ground truth is 1440×900 by definition, and `lab:shots` refuses another size.
 <!-- /T17 -->
+
+<!-- T18 -->
+## T18: frame-time spikes, outline quality, budget (`vol/T18-perf`, hand-off `handoffs/T18.md`)
+
+**Status: partial.** Code in, gates green; no T18 GPU numbers: the GPU was shared all session and the owner chose to
+finish without them (#295).
+
+| # | Task | Status | Evidence |
+| --- | --- | --- | --- |
+| 0 | Precondition: T15, T16 done | **FAIL** → merged as committed (#286) | T15 no handoff on branch; T16 partial. T17 merged for `lab:tiers` |
+| 1 | Per-pass timer queries (debug) | **DONE** | `&passes=1`, `__vol.passTimes` / `frameStats` / `spikes` (#287). Spike frames = whole cascades (A 10–24, B 23–37 ms) and background refreshes (11–21 ms) (#288) |
+| 2 | BSM tiles, background off BSM/march frames | **DONE, unmeasured** | tiled cascades + scratch + commit between marches; background in strips on both canvases, swapped together; turns (#289). ≤ 1 ms BSM/frame conflicts with T12's triggers (#289) |
+| 3 | Outlines (a)/(b)/(c) per tier | **DONE, nothing passes** | vs the scale-1 mean (no T15 GT on branch); lattice ≤ 0.0070 unreachable on T15's field (ref 0.0082–0.0178), p99 ≤ 10% fails everywhere (#290) |
+| 4 | Decision table, per-tier config, desktop default | **PARTIAL** | table with T14's costs; high 2×2 @ 0.35, medium 4×4 @ 0.3, low 4×4 @ 0.25 (0.35 recommended, blocked by e2e B edge); auto → medium (#291–#293) |
+| 5 | Shots, `lab:gpu`, `lab:tiers` | **PARTIAL** | `.shots/volumetric-lab/T18/` (lab:shots), `tiers.json` (lab:tiers: A 1.5/1.3%, M3 ~4.8%); `lab:gpu` not run (#295) |
+| 6 | Gates, e2e, docs | **DONE** | typecheck, lint, test (624), build, check:bundle; e2e lab-smoke + lab-cloud-at-sun ×3 9/9; DECISIONS #286–#295 |
+<!-- /T18 -->

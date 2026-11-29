@@ -58,6 +58,12 @@ const float BACKGROUND_MIE_TINT = 0.22;
 const float BACKGROUND_MOON_E = 0.056;
 const float BACKGROUND_OVERCAST_LO = 0.6;
 const float BACKGROUND_OVERCAST_HI = 0.95;
+// T16: the anti-sun horizon at sunrise and sunset (with the glow): (1 − cos Δaz)/2 from LO to HI turns the horizon
+// from uHorizonCol to uMid × LIFT with WARM of uHorizonCol left in (blue-violet, not a second sunset).
+const float BACKGROUND_ANTI_LO = 0.25;
+const float BACKGROUND_ANTI_HI = 0.85;
+const float BACKGROUND_ANTI_LIFT = 1.6;
+const float BACKGROUND_ANTI_WARM = 0.3;
 
 // Elevation curves from src/lib/sky/model.ts: the horizon glow (sunrise / sunset) and night.
 float backgroundGlow() {
@@ -86,13 +92,20 @@ vec3 backgroundAureole(vec3 rd, vec3 l, vec3 e, vec3 c) {
 vec3 skyGradient(vec3 rd) {
   float e = asin(clamp(rd.y, -1.0, 1.0)) * 57.29578;
   if (e < 0.0) return uGround;
-  vec3 low = mix(uHorizonCol, uMid, smoothstep(0.0, 18.0, e));
+  float glow = backgroundGlow();
+  vec2 s = normalize(uSunDir.xz + vec2(1e-6, 0.0));
+  vec2 h = normalize(rd.xz + vec2(1e-6, 0.0));
+  // T16: at sunrise and sunset only the sun's side of the horizon is warm; away from it the horizon cools to the
+  // mid sky's blue, lifted (BACKGROUND_ANTI_LIFT) and touched with the warm colour (the Belt of Venus).
+  vec3 horizon = uHorizonCol;
+  if (glow > 0.001) {
+    float anti = smoothstep(BACKGROUND_ANTI_LO, BACKGROUND_ANTI_HI, 0.5 - 0.5 * dot(s, h));
+    horizon = mix(uHorizonCol, mix(uMid * BACKGROUND_ANTI_LIFT, uHorizonCol, BACKGROUND_ANTI_WARM), glow * anti);
+  }
+  vec3 low = mix(horizon, uMid, smoothstep(0.0, 18.0, e));
   vec3 c = mix(low, uZenith, smoothstep(12.0, 75.0, e));
   // The horizon glow under the sun: ~76° wide in azimuth, ~25° tall (the home page's 0.9 vw × 0.42 vh ellipse).
-  float glow = backgroundGlow();
   if (glow > 0.001) {
-    vec2 s = normalize(uSunDir.xz + vec2(1e-6, 0.0));
-    vec2 h = normalize(rd.xz + vec2(1e-6, 0.0));
     float daz = acos(clamp(dot(s, h), -1.0, 1.0)) / 1.3265;
     float del = e / 25.0;
     c = mix(c, uHorizonCol * 1.331, 0.75 * glow * exp(-(daz * daz + del * del) * 2.2));

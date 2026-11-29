@@ -1,6 +1,7 @@
 /**
  * Quality tiers (owner T7): the starting tier and the automatic step-down. Constants: TIERS in types.ts.
- * "auto" starts high on a fine pointer and medium on a coarse one. While auto, the governor steps down one tier
+ * "auto" starts medium on every pointer (T18 #293: desktop high can't meet the budget, 4.0 ms mean at 1920×1080
+ * DPR 2, so desktop starts on medium; high is an explicit choice). While auto, the governor steps down one tier
  * when the median frame time over the last STEP_DOWN_WINDOW_MS is above STEP_DOWN_MS, then watches a fresh window.
  */
 import { QUALITY_TIERS, type CreateTierGovernor, type QualityTier, type ResolveTier } from "./types";
@@ -10,7 +11,8 @@ export const STEP_DOWN_MS = 20;
 /** How long (ms) the median must be measured over (and stay over STEP_DOWN_MS) before a step. */
 export const STEP_DOWN_WINDOW_MS = 3000;
 
-export const resolveTier: ResolveTier = (requested, env) => (requested !== "auto" ? requested : env.coarsePointer ? "medium" : "high");
+// The contract keeps env.coarsePointer: auto can tell the pointers apart again once high meets the budget.
+export const resolveTier: ResolveTier = (requested) => (requested !== "auto" ? requested : "medium");
 
 /** The next tier down, or null at the bottom. */
 export function lowerTier(t: QualityTier): QualityTier | null {

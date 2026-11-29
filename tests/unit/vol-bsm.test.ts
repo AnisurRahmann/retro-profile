@@ -1,6 +1,7 @@
 /** T12: the Beer shadow map's refresh rule and key light, and the ground truth's tiling helpers (targets.ts). */
 import { describe, expect, it } from "vitest";
-import { BSM_DRIFT_TEXELS, BSM_EXTENT_KM, bsmKeyLight, bsmStale, gtJitter, gtStride } from "@/components/sky/volumetric/targets";
+import { gtJitter } from "@/components/sky/volumetric/gt";
+import { BSM_DRIFT_TEXELS, BSM_EXTENT_KM, bsmKeyLight, bsmStale } from "@/components/sky/volumetric/targets";
 import { GEOMETRY, TIERS, type Vec3 } from "@/components/sky/volumetric/types";
 
 const SUN: Vec3 = [0, Math.sin(0.7), Math.cos(0.7)];
@@ -47,14 +48,6 @@ describe("bsmKeyLight", () => {
 });
 
 describe("the ground truth's tiles", () => {
-  it("visits every tile once in a sweep (the stride is coprime to the count)", () => {
-    for (const count of [1, 7, 5063, 7919 * 2, 3600]) {
-      const s = gtStride(count);
-      const seen = new Set<number>();
-      for (let n = 0; n < count; n++) seen.add((n * s) % count);
-      expect(seen.size).toBe(count);
-    }
-  });
   it("jitters inside the pixel, differently every sweep", () => {
     const js = Array.from({ length: 64 }, (_, k) => gtJitter(k));
     for (const [x, y] of js) {

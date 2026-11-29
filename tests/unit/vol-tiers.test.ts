@@ -1,8 +1,8 @@
 /** T7: quality tiers, the automatic step-down, and the pipeline's pure scheduling helpers (docs/volumetric/BRIEF.md §5). */
-import { describe, expect, it } from "vitest";
-import { BAYER_2X2, BAYER_4X4, cloudTargetSize, createMarchClock, HISTORY_ALPHA, historyAlpha, MARCH_HZ, marchJitter, patternOffset } from "@/components/sky/volumetric/targets";
+import { describe, expect, it, vi } from "vitest";
+import { BAYER_2X2, BAYER_4X4, cloudTargetSize, createMarchClock, HISTORY_ALPHA, historyAlpha, MARCH_HZ, marchJitter, patternOffset, REPROJECT_SHARPNESS, temporalFor } from "@/components/sky/volumetric/targets";
 import { createTierGovernor, lowerTier, median, resolveTier, STEP_DOWN_MS, STEP_DOWN_WINDOW_MS } from "@/components/sky/volumetric/tiers";
-import { TIERS } from "@/components/sky/volumetric/types";
+import { GPU_TARGETS, TIERS } from "@/components/sky/volumetric/types";
 
 /** Feeds `ms` frame times every `every` ms from `from` to `to`; returns the steps the governor took, with their time. */
 function run(g: ReturnType<typeof createTierGovernor>, ms: (t: number) => number, from: number, to: number, every = 16) {
@@ -15,8 +15,8 @@ function run(g: ReturnType<typeof createTierGovernor>, ms: (t: number) => number
 }
 
 describe("resolveTier", () => {
-  it("auto starts high on a fine pointer and medium on a coarse one", () => {
-    expect(resolveTier("auto", { coarsePointer: false })).toBe("high");
+  it("auto starts medium on either pointer (T18: desktop high is over the budget)", () => {
+    expect(resolveTier("auto", { coarsePointer: false })).toBe("medium");
     expect(resolveTier("auto", { coarsePointer: true })).toBe("medium");
   });
   it("an explicit tier wins", () => {
@@ -141,5 +141,32 @@ describe("T14: the 4×4 pattern", () => {
       expect([2, 4]).toContain(t.pattern);
       expect(t.marchHz).toBeGreaterThan(0);
     }
+  });
+});
+
+describe("T18: spike-free scheduling and the budget", () => {
+  it("every tier tiles its shadow-map cascades and strips its background refresh", () => {
+    for (const t of Object.values(TIERS)) {
+      expect(Number.isInteger(t.bsmTiles) && t.bsmTiles >= 1 && t.bsmTiles <= t.bsmSize).toBe(true);
+      expect(Number.isInteger(t.bgStrips) && t.bgStrips >= 1).toBe(true);
+    }
+  });
+  it("the budget is the owner's: desktop mean 4 / p99 6 / max 8 ms, mobile mean 3 / max 8 ms", () => {
+    expect(GPU_TARGETS.high).toMatchObject({ width: 1920, height: 1080, dpr: 2, ms: 4, p99Ms: 6, maxMs: 8 });
+    expect(GPU_TARGETS.low).toMatchObject({ width: 375, height: 812, dpr: 3, ms: 3, maxMs: 8 });
+  });
+  it("temporalFor defaults to the tier, and the lab's T18 overrides parse or are ignored", () => {
+    const at = (search: string) => {
+      vi.stubGlobal("location", { search });
+      try {
+        return temporalFor("high");
+      } finally {
+        vi.unstubAllGlobals();
+      }
+    };
+    const d = at("");
+    expect(d).toMatchObject({ bsmTiles: TIERS.high.bsmTiles, bsmSize: TIERS.high.bsmSize, bgStrips: TIERS.high.bgStrips, sharpness: REPROJECT_SHARPNESS, sched: "t18" });
+    expect(at("?sched=t14&bsmtiles=16&bsmsize=256&bgstrips=6&sharp=12")).toMatchObject({ sched: "t14", bsmTiles: 16, bsmSize: 256, bgStrips: 6, sharpness: 12 });
+    expect(at("?sched=x&bsmtiles=0&bsmsize=300&bgstrips=1.5&sharp=-1")).toMatchObject({ sched: "t18", bsmTiles: d.bsmTiles, bsmSize: d.bsmSize, bgStrips: d.bgStrips, sharpness: d.sharpness });
   });
 });

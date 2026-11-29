@@ -17,8 +17,11 @@
 import { GEOMETRY, type LabScene, type LabState, type Vec2, type Vec3, type WeatherMapParams } from "@/components/sky/volumetric/types";
 
 export const SUN_CELL = {
-  /** Altitude (km) at which the body's ray meets the cell's centre. */
-  altKm: 2.2,
+  /**
+   * Altitude (km) at which the body's ray meets the cell's centre. T15: 2.2 → 1.9 (with takram's 3.33-km shape tile the
+   * cell's falloff is lobed at the disc's scale; at 2.2 a lobe covered B's far limb before the centre at most shifts).
+   */
+  altKm: 1.9,
   /** "cover": cell radius = clamp(perKm · ground distance, min, max) km. */
   radiusPerKm: 0.25,
   minRadiusKm: 5,
@@ -28,8 +31,9 @@ export const SUN_CELL = {
   /**
    * "edge": the centre's sideways shift, in cell radii. T12: 0.7 → 0.8 (T12's march keeps the thin fringe the old one
    * skipped, so at 0.7 the disc's centre read T 0.08–0.10; 0.8 reads 0.36–0.45 on every tier, 0.9 leaves it clear).
+   * T15: 0.8 → 0.4 with altKm 1.9: B's centre T 0.37, far limb 0.93; 0.35–0.45 hold that, 0.3 reads 0.15, 0.5 0.75.
    */
-  edgeShift: 0.8,
+  edgeShift: 0.4,
   /** "edge": the clear wedge's half-width = minKm + tan(halfAngle) · ground distance. */
   clearMinKm: 0.8,
   clearHalfAngleDeg: 3,

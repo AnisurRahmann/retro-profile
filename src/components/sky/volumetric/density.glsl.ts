@@ -8,19 +8,23 @@
  * noise erodes it (its red channel read as inverse erosion), the detail noise erodes the edges (whippy at the base,
  * fluffy at the top), and the layer's linear density profile scales it. T12 removed T10's edge curve
  * (DENSITY_EDGE_POW / _CUT), the ragged base and the coverage floor: the surface now comes from the coverage filter
- * and the shape, not from a shaping power.
+ * and the shape, not from a shaping power. T15: takram's tiles (SHAPE 3.33 km, DETAIL 0.167 km) on every tier, the
+ * stratus deck's own 10-km field kept, and a low-frequency modulation of the weather's coverage (densityLocal) that
+ * keeps the 3.33-km repeat from reading as a lattice.
  */
 export const densityGlsl = /* glsl */ `
-// One SHAPE tile spans this many km (Worley cells of ~2.5 km at its lowest frequency).
-const float DENSITY_SHAPE_KM = 10.0;
+// One SHAPE tile spans this many km: takram's shapeRepeat 0.0003 per m (T15; was 10 km). Its Perlin-Worley has
+// cells of 0.83 km, its Worley fbm 1.7 km down to 0.1 km: the lobes.
+const float DENSITY_SHAPE_KM = 3.333;
 // A stratus deck samples SHAPE at this tile instead (cells of ~0.8 km), on axes turned by ~37° and mixed with this
-// much of the 10-km field (T8), fading into the 10-km field past FAR_LO → FAR_HI km of ground distance.
+// much of a 10-km field (T8), fading into the 10-km field past FAR_LO → FAR_HI km of ground distance.
+const float DENSITY_STRATUS_BIG_KM = 10.0;
 const float DENSITY_SHAPE_KM_STRATUS = 3.2;
 const float DENSITY_STRATUS_BIG = 0.2;
 const float DENSITY_STRATUS_FAR_LO = 12.0;
 const float DENSITY_STRATUS_FAR_HI = 35.0;
-// One DETAIL tile (T10: 0.32 km; its fbm's cells are 160, 80 and 40 m).
-const float DENSITY_DETAIL_KM = 0.32;
+// One DETAIL tile: takram's shapeDetailRepeat 0.006 per m (T15; T10 had 0.32 km). Its fbm's cells are 83, 42, 21 m.
+const float DENSITY_DETAIL_KM = 0.1667;
 // takram: σ = density × scatteringCoefficient (1 m⁻¹ = 1000 km⁻¹), density = saturate(d × densityScale × profile).
 const float DENSITY_PER_KM = 1000.0;
 const float DENSITY_SCALE = 0.2;
@@ -117,13 +121,50 @@ float densityFootprint(vec3 p) {
 }
 
 vec4 densityShape(vec3 q, float type, float groundKm, float foot, float extra) {
-  vec4 big = textureLod(uShape, q / DENSITY_SHAPE_KM, densityLod(foot, DENSITY_SHAPE_KM / VOL_SHAPE_SIZE) + extra);
-  float a = max(smoothstep(0.0, 0.5, type), smoothstep(DENSITY_STRATUS_FAR_LO, DENSITY_STRATUS_FAR_HI, groundKm));
-  if (a >= 1.0) return big;
-  vec3 r = vec3(q.x * 0.8 - q.z * 0.6, q.y, q.x * 0.6 + q.z * 0.8);
-  float lodCells = densityLod(foot, DENSITY_SHAPE_KM_STRATUS / VOL_SHAPE_SIZE) + extra;
-  vec4 cells = mix(textureLod(uShape, r / DENSITY_SHAPE_KM_STRATUS, lodCells), big, DENSITY_STRATUS_BIG);
-  return mix(cells, big, a);
+  float cu = smoothstep(0.0, 0.5, type);
+  vec4 cumulus = vec4(0.0);
+  if (cu > 0.0) cumulus = textureLod(uShape, q / DENSITY_SHAPE_KM, densityLod(foot, DENSITY_SHAPE_KM / VOL_SHAPE_SIZE) + extra);
+  if (cu >= 1.0) return cumulus;
+  // A stratus deck (T8, T10; unchanged by T15): its rotated 3.2-km cells with a share of the 10-km field, fading into it.
+  vec4 big = textureLod(uShape, q / DENSITY_STRATUS_BIG_KM, densityLod(foot, DENSITY_STRATUS_BIG_KM / VOL_SHAPE_SIZE) + extra);
+  float far = smoothstep(DENSITY_STRATUS_FAR_LO, DENSITY_STRATUS_FAR_HI, groundKm);
+  vec4 deck = big;
+  if (far < 1.0) {
+    vec3 r = vec3(q.x * 0.8 - q.z * 0.6, q.y, q.x * 0.6 + q.z * 0.8);
+    float lodCells = densityLod(foot, DENSITY_SHAPE_KM_STRATUS / VOL_SHAPE_SIZE) + extra;
+    deck = mix(mix(textureLod(uShape, r / DENSITY_SHAPE_KM_STRATUS, lodCells), big, DENSITY_STRATUS_BIG), big, far);
+  }
+  return mix(deck, cumulus, cu);
+}
+
+// T15: the weather map's coverage, modulated by a low-frequency field so SHAPE's 3.33-km repeat doesn't show as a
+// lattice (our 128² map over 40 km is smooth clusters; takram's weather texture carries km-scale detail itself). The
+// field is SHAPE's Worley fbm (GBA) on a horizontal slice, on a tile of DENSITY_MACRO_KM turned 30° (not commensurate
+// with the shape's 3.33 km), moving with the wind. R × smoothstep(LO, HI, field) × GAIN clears about half of a cumulus
+// cluster and fills the rest, so which repeats of the shape show changes from tile to tile; R = 0 stays clear (a
+// coverage above 0.4 would leak the lattice into the clear lanes). Calibrated on ?debug=zenith: A's covered fraction is
+// 0.39 (0.20 before T15). Stratus decks are left alone (C is continuous by design).
+const float DENSITY_MACRO_KM = 6.1;
+// How much of the modulation a cumulus texel takes (stratus 0, by smoothstep(0.1, 0.5, type)).
+const float DENSITY_MACRO = 1.0;
+const float DENSITY_MACRO_LO = 0.3;
+const float DENSITY_MACRO_HI = 0.55;
+const float DENSITY_MACRO_GAIN = 2.0;
+
+float densityMacro(vec3 p, float foot) {
+  vec2 xz = p.xz - uWeatherOffset * VOL_WEATHER_MAP_KM;
+  vec2 r = vec2(xz.x * 0.8660254 - xz.y * 0.5, xz.x * 0.5 + xz.y * 0.8660254) / DENSITY_MACRO_KM;
+  vec4 s = textureLod(uShape, vec3(r.x, 0.37, r.y), densityLod(foot, DENSITY_MACRO_KM / VOL_SHAPE_SIZE) + 1.0);
+  return s.g * 0.625 + s.b * 0.25 + s.a * 0.125;
+}
+
+vec4 densityLocal(vec4 w, vec3 p, float foot) {
+  // A dense core (R ≥ 0.95: the forced cell over the sun, cloudAtSun) keeps its coverage; broken skies' R stays under
+  // 0.75 (A and B), so they take the whole modulation. (Sparing the cell by T13's A = 0.5 pin was tried: an ordinary
+  // map's A crosses 0.5 along thin contours, which would show as seams.)
+  float k = DENSITY_MACRO * smoothstep(0.1, 0.5, w.g) * (1.0 - smoothstep(0.8, 0.95, w.r));
+  if (k > 0.0) w.r = clamp(w.r * mix(1.0, smoothstep(DENSITY_MACRO_LO, DENSITY_MACRO_HI, densityMacro(p, foot)) * DENSITY_MACRO_GAIN, k), 0.0, 1.0);
+  return w;
 }
 
 // The weather density (takram sampleWeather) at altitude alt: 0 outside the layer.
@@ -151,7 +192,7 @@ vec3 densityAdvect(vec3 p, float alt) {
 float densityAt(vec3 p, float lod, float foot) {
   float alt = densityAltitude(p);
   if (alt < VOL_CLOUD_BASE - 0.5 * DENSITY_BASE_ALT_KM || alt > VOL_CB_TOP + 0.5 * DENSITY_BASE_ALT_KM) return 0.0;
-  vec4 w = densityWeather(p);
+  vec4 w = densityLocal(densityWeather(p), p, foot);
   float h;
   float d = densityCoverage(alt, w, h);
   if (d <= 0.0) return 0.0;
@@ -193,11 +234,12 @@ float cloudDensity(vec3 p, float lod) {
 float densityProbe(vec3 p) {
   float alt = densityAltitude(p);
   if (alt < VOL_CLOUD_BASE - 0.5 * DENSITY_BASE_ALT_KM || alt > VOL_CB_TOP + 0.5 * DENSITY_BASE_ALT_KM) return -1.0;
-  vec4 w = densityWeather(p);
+  float foot = densityFootprint(p);
+  vec4 w = densityLocal(densityWeather(p), p, foot);
   float h;
   float d = densityCoverage(alt, w, h);
   if (d <= 0.0) return -1.0;
-  vec4 s = densityShape(densityAdvect(p, alt), w.g, length(p.xz), densityFootprint(p), 0.0);
+  vec4 s = densityShape(densityAdvect(p, alt), w.g, length(p.xz), foot, 0.0);
   float lowFbm = s.g * 0.625 + s.b * 0.25 + s.a * 0.125;
   float shape = clamp(remap(s.r, lowFbm - 1.0, 1.0, 0.0, 1.0), 0.0, 1.0);
   return clamp(remap(d, (1.0 - shape) * DENSITY_SHAPE_AMOUNT, 1.0, 0.0, 1.0), 0.0, 1.0);

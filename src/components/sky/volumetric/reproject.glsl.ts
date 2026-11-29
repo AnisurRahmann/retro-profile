@@ -75,8 +75,9 @@ uniform float uRpGamma;
 // The min/max box's pad, and the detail drift's share of the reprojection velocity (1; 0 ghosted 5% more, T14).
 uniform float uRpPad;
 uniform float uRpDriftK;
-// Bilateral falloff on the transmittance difference (per unit of transmittance).
-const float REPROJECT_SHARPNESS = 4.0;
+// Bilateral falloff on the transmittance difference (per unit of transmittance): T11's REPROJECT_SHARPNESS 4, a
+// uniform since T18 (targets.ts sets it; the outline comparison's sharp param).
+uniform float uRpSharpness;
 // Transmittance change per full-resolution pixel above which the upsample is bilateral (an edge).
 const float REPROJECT_EDGE = 0.03;
 // Transmittance from which a composite pixel is clear sky.
@@ -312,7 +313,7 @@ vec4 cloudsAt(vec2 uv) {
   vec4 w = vec4((1.0 - f.x) * (1.0 - f.y), f.x * (1.0 - f.y), (1.0 - f.x) * f.y, f.x * f.y);
   vec4 tr = vec4(c00.a, c10.a, c01.a, c11.a);
   // Taps whose transmittance is far from the interpolated one count less, so edges stay crisp instead of a 3× ramp.
-  w *= exp(-REPROJECT_SHARPNESS * abs(tr - bil.a));
+  w *= exp(-uRpSharpness * abs(tr - bil.a));
   w /= max(w.x + w.y + w.z + w.w, 1e-6);
   return c00 * w.x + c10 * w.y + c01 * w.z + c11 * w.w;
 }
