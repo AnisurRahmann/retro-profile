@@ -38,7 +38,11 @@ export type BackingReport = { id: string; mode: string; a: number; contrast: num
 /** A loose text's clearing zone in document px, and how much alpha a cloud keeps behind it (backing.ts clearingFor). */
 export type ClearZone = { x0: number; y0: number; x1: number; y1: number; f: number };
 
-export function startBacking(scene: () => Omit<Scene, "vw" | "vh">, onZones?: (z: ClearZone[]) => void) {
+/**
+ * @param opts.clearing false: no text clearing (a volumetric sky can't thin a cloud behind text, I1 #308), so every
+ *   element is judged against the clouds at their full alpha.
+ */
+export function startBacking(scene: () => Omit<Scene, "vw" | "vh">, onZones?: (z: ClearZone[]) => void, opts: { clearing?: boolean } = {}) {
   const els = new Set<HTMLElement>();
   const inView = new Set<HTMLElement>();
   const info = new WeakMap<HTMLElement, Info>();
@@ -97,7 +101,7 @@ export function startBacking(scene: () => Omit<Scene, "vw" | "vh">, onZones?: (z
       const { rgb, px, weight } = infoOf(el);
       const style = { weight, hero: HERO_TEXT.has(el.dataset.onSky ?? ""), scrubbing: skyStore.get().scrubbing } satisfies Style;
       // How far the clouds behind it are thinned, then the backing over what is left of them.
-      const f = clearingFor(s, box, rgb, px, dpr, style);
+      const f = opts.clearing === false ? 1 : clearingFor(s, box, rgb, px, dpr, style);
       zones.set(el, { x0: r.left, y0: r.top + view.y, x1: r.right, y1: r.bottom + view.y, f });
       const bg = backgroundFor(s, box, f);
       const d = decide(bg, rgb, px, dpr, style);

@@ -600,6 +600,8 @@ export type VolRenderer = {
   registerDebugView(name: string, view: DebugView | ((ctx: DebugContext) => void)): void;
   /** Calls back after every frame; returns the unsubscribe. */
   onFrameTime(cb: (t: FrameTime) => void): () => void;
+  /** I1 (#307): stop drawing (the canvases keep their last frame) or resume; the home page's reduced-motion path. */
+  setPaused(paused: boolean): void;
   dispose(): void;
 };
 

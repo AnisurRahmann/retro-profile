@@ -29,6 +29,7 @@
     "lab:seeds": "tsx scripts/probe/lab-seeds.mts",
     "lab:gt": "tsx scripts/probe/lab-gt.mts",
     "lab:tiers": "tsx scripts/probe/lab-tiers.mts",
+    "home:vol": "tsx scripts/probe/home-vol.mts",
     "check:bundle": "tsx scripts/check-bundle.ts"
   },
   "dependencies": {

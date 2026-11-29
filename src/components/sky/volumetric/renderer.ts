@@ -253,6 +253,11 @@ export type RendererOptions = {
   overlay?: HTMLElement | null;
   /** out=layered (T11): the background canvas under `canvas`, which then becomes the transparent cloud layer. */
   background?: HTMLCanvasElement | null;
+  /**
+   * I1 (#305): the home page's camera, sun and moon. Applied to every scene sceneFor(state) builds (start and
+   * setState), after it: the cloud model, the lighting and the pipeline are unchanged; only their inputs move.
+   */
+  scene?: (scene: LabScene) => LabScene;
 };
 
 /** Starts the lab renderer on a canvas. Rejects if WebGL2 is unavailable or a shader fails to compile. */
@@ -278,7 +283,8 @@ export async function startRenderer(canvas: HTMLCanvasElement, initial: LabState
   const review = applyReviewParams(gl);
   let state = review.state(fitState(initial));
   let tier: QualityTier = resolveTier(state.tier, { coarsePointer: coarse });
-  let scene = sceneFor(state);
+  const sceneOf = (s: LabState): LabScene => (opts.scene ? opts.scene(sceneFor(s)) : sceneFor(s));
+  let scene = sceneOf(state);
   const skySh = createSkySh();
   let noise: NoiseTextures = await createNoiseTextures(gl, tier);
   let weather: WeatherMap | null = null;
@@ -619,7 +625,7 @@ export async function startRenderer(canvas: HTMLCanvasElement, initial: LabState
         pipeline = createPipeline(gl, tier, output, bgLayer);
         pipeline.resize(width, height);
       }
-      scene = sceneFor(next);
+      scene = sceneOf(next);
       skySh.get(skyShInputFor(scene, next.cov), performance.now(), true);
       weather!.setParams(weatherParams());
       // A new scene: drop the reprojection history and refill the background caches (T7).
@@ -638,6 +644,9 @@ export async function startRenderer(canvas: HTMLCanvasElement, initial: LabState
     onFrameTime(cb) {
       listeners.add(cb);
       return () => listeners.delete(cb);
+    },
+    setPaused(p) {
+      paused = p;
     },
     dispose() {
       stopped = true;

@@ -11,6 +11,8 @@ const nextConfig: NextConfig = {
   env: {
     NEXT_PUBLIC_E2E: process.env.NEXT_PUBLIC_E2E ?? "",
     NEXT_PUBLIC_SKY_DEBUG: process.env.NEXT_PUBLIC_SKY_DEBUG ?? "",
+    // I1: the volumetric clouds home preview (SkyRenderer.tsx VOL; DECISIONS #303). Off ("") in every default build.
+    NEXT_PUBLIC_SKY_VOL: process.env.NEXT_PUBLIC_SKY_VOL ?? "",
   },
   images: { formats: ["image/avif", "image/webp"] },
   async redirects() {

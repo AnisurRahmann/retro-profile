@@ -71,6 +71,8 @@ import {
   visibleShare,
 } from "@/lib/sky/landscape/plane";
 import { SCENE_HORIZON } from "@/lib/sky/arc";
+import type { CloudLayer, HomeSkyInput, VolSkyState } from "@/lib/sky/volumetric/cloud-layer";
+import type { HomeVol } from "./volumetric/home-layer";
 import {
   awayY,
   createHorizonTracker,
@@ -83,6 +85,12 @@ import {
 
 /** The sky's debug flag (store.ts SKY_DEBUG), written out here so a release build folds what it guards away (as atmosphere.ts does). */
 const DEBUG = process.env.NODE_ENV !== "production" || process.env.NEXT_PUBLIC_SKY_DEBUG === "1" || process.env.NEXT_PUBLIC_E2E === "1";
+/**
+ * I1 (DECISIONS #303): the volumetric clouds preview, in NEXT_PUBLIC_SKY_VOL=1 builds only. A constant of this module,
+ * so a default build folds every `VOL &&` branch away, the dynamic import of ./volumetric/home-layer with it (#120;
+ * scripts/check-bundle.ts fails if a volumetric marker reaches a default build). `?vol=0` keeps the existing sky.
+ */
+const VOL = process.env.NEXT_PUBLIC_SKY_VOL === "1";
 
 /** Smoothed shader inputs, keyed by uniform name. Each converges over ~4 s (exponential, τ = 1 s); 0.12 s while scrubbing. */
 type Targets = Record<string, number | number[]>;
@@ -185,6 +193,8 @@ function start(
   const noLightning = DEBUG && q.get("lightning") === "off";
   /** Dev and test builds: `clouds=off` draws no cloud layer (GPU attribution). */
   const noClouds = DEBUG && q.get("clouds") === "off";
+  /** VOL builds: the volumetric sky unless `?vol=0` (the existing sky in the same build, for comparison). */
+  const volOn = VOL && q.get("vol") !== "0";
   const origin = performance.now();
   const now = () => (performance.now() - origin) / 1000;
   const rng = mulberry32(Date.now() & 0xffffffff);
@@ -347,6 +357,18 @@ function start(
   let pathKey = "";
   let dayPath: { x: number; y: number }[] = [];
   let nightPath: { x: number; y: number }[] = [];
+  /**
+   * VOL mode: the cloud module (loaded after first paint), its layer, the last state built and the one the layer has
+   * (its key), when it was sent (setState resets the volumetric history, so at most 10 a second, then the settled one).
+   */
+  let vol: HomeVol | null = null;
+  let volLayer: CloudLayer | null = null;
+  let volState: VolSkyState | null = null;
+  let volKey = "";
+  let volAt = -Infinity;
+  let volTimer = 0;
+  /** The layer has drawn, or failed: the first-paint fallback may hand over. */
+  let volDone = false;
 
   /**
    * Lightning (W4, src/lib/sky/lightning.ts): the scheduler, the strike under way, when the next of each kind
@@ -466,6 +488,7 @@ function start(
     target = targetsOf(model);
     skyVer++;
     pts?.ensureDay(dayOfYear(skyTime(s)));
+    if (VOL && volOn) pushVol();
     backing?.update();
     if (DEBUG && w2.__sky)
       Object.assign(w2.__sky, {
@@ -669,8 +692,83 @@ function start(
           h: b.land.height,
         })),
       horizon: sceneMode() ? hz : undefined,
-      clouds: cloudSpans(),
+      clouds: VOL && volOn ? volClouds() : cloudSpans(),
     };
+  };
+
+  /** VOL mode: the atmosphere's horizon at scroll 0 (the celestial layer never scrolls), a fraction of the height. */
+  const volHorizon = () => {
+    if (!sceneMode()) return 1;
+    const st = bands.find((b) => b.id === "stage" && b.land.world);
+    return st ? Math.min(1, Math.max(0.3, (st.docTop + SCENE_HORIZON * st.land.height) / view.vh)) : 1;
+  };
+  const volInput = (): HomeSkyInput => ({
+    time: skyTime(),
+    weather: effectiveWeather(skyStore.get()),
+    sunElDeg: model.astro.elevation,
+    moonElDeg: model.astro.moon.altitudeDeg,
+    colours: model.colors,
+    // Where the particle layer draws them (sunState / particleState: the model's arc points, fractions).
+    sunScreen: { x: model.sun.x, y: model.sun.y },
+    moonScreen: { x: model.moon.x, y: model.moon.y },
+    horizon: volHorizon(),
+    aspect: view.vw / Math.max(1, view.vh),
+    reducedMotion: reduce,
+  });
+  /** Hand the layer the sky's state when it changed: at most every 100 ms, and the last one once things settle. */
+  const pushVol = () => {
+    if (!(VOL && volOn) || !vol) return;
+    volState = vol.stateFor(volInput());
+    // Until the layer has mounted, keep the state for the backing only: mountVol sends the latest once it's up.
+    if (!volLayer) return;
+    const k = vol.key(volState);
+    if (k === volKey) return;
+    const wait = 100 - (performance.now() - volAt);
+    if (wait > 0) {
+      if (!volTimer)
+        volTimer = window.setTimeout(() => {
+          volTimer = 0;
+          pushVol();
+        }, wait);
+      return;
+    }
+    volKey = k;
+    volAt = performance.now();
+    volLayer?.setState(volState);
+  };
+  /** VOL mode, for the backing model: one conservative cloud behind every loose text (home-backing.ts). */
+  const volClouds = () =>
+    vol && volState && volState.coverage >= 0.05
+      ? { alpha: 1, spans: [{ x0: -Infinity, x1: Infinity, y0: -Infinity, y1: Infinity, lab: vol.backingCloud(volState, model.colors.zenith), mix: 0 }] }
+      : { alpha: 1, spans: [] };
+  const handOver = () => {
+    volDone = true;
+    if (frames > 0) document.documentElement.dataset.skyFallbackDone = "done";
+  };
+  /** VOL mode: load the volumetric layer (its own chunk) and mount it on the atmosphere's and the clouds' canvases. */
+  const mountVol = async () => {
+    try {
+      // The env comparison is written out at the import itself: Turbopack drops an import() only when the condition
+      // in front of it is a literal it can evaluate (a module constant still left the chunk and its loader in).
+      const mod = process.env.NEXT_PUBLIC_SKY_VOL === "1" ? await import("./volumetric/home-layer") : null;
+      if (dead || !mod) return;
+      vol = mod.homeVol;
+      const layer = vol.createLayer();
+      layer.setTier(vol.tierParam(window.location.search));
+      volState = vol.stateFor(volInput());
+      volKey = vol.key(volState);
+      volAt = performance.now();
+      await layer.mount(document.body, { background: atmCanvas, clouds: cloudCanvas }, volState);
+      if (dead) return layer.destroy();
+      volLayer = layer;
+      atmCanvas.dataset.ready = "";
+      cloudCanvas.dataset.ready = "";
+      pushVol();
+      backing?.update();
+    } catch (e) {
+      if (DEBUG) console.warn("[sky] volumetric layer:", e);
+    }
+    handOver();
   };
 
   const arcPaths = () => {
@@ -698,7 +796,8 @@ function start(
     const onStage = view.y < view.vh * 0.5;
     // Keyed to the condition, not the eased uRainDark: that never quite reaches 1 after a change of weather.
     const heavy = model.condition === "heavy-rain";
-    if (!still && !lost && !noLightning && (model.thunder || heavy)) {
+    // VOL mode: no lightning (the atmosphere's flashes are off and the volume has none yet; I1 hand-off).
+    if (!still && !lost && !noLightning && !(VOL && volOn) && (model.thunder || heavy)) {
       if (!stormOn) {
         stormOn = true;
         // Thunder: the first bolt 1.2–2.5 s in (or when due, if one fell under 20 s ago), the first sheet flash a
@@ -819,13 +918,15 @@ function start(
       const day = dayOfYear(skyTime());
       pts.step(still ? 0 : dt, ps);
       const hero = view.hero;
+      // VOL mode: the stars, the moon, the sun and the arc are behind the clouds now (the volumetric background);
+      // the particle layer keeps birds, planes, meteors and rain.
       pts.draw(
         t,
         skyTime().getTime(),
-        ps,
+        VOL && volOn ? { ...ps, deck: 1, moonVisible: 0 } : ps,
         !still,
         {
-          back: (ctx) => drawArc(ctx, dayPath, nightPath, text, nightArc),
+          back: VOL && volOn ? undefined : (ctx) => drawArc(ctx, dayPath, nightPath, text, nightArc),
           // Stars are behind the clouds: the cloud layer's silhouettes are cut out of them.
           afterStars: (ctx) => {
             if (!cloudLayer) return;
@@ -837,11 +938,12 @@ function start(
           },
           front: (ctx) => {
             if (boltUp) paintBolt(ctx, lightning, reveal);
-            sunLayer.draw(ctx, ss, still ? 0 : t, day, (a) => {
-              const px = ss.x + Math.cos(a) * 180;
-              const py = ss.y + Math.sin(a) * 180;
-              return 1 - occlusion(px, py) / 0.92;
-            });
+            if (!(VOL && volOn))
+              sunLayer.draw(ctx, ss, still ? 0 : t, day, (a) => {
+                const px = ss.x + Math.cos(a) * 180;
+                const py = ss.y + Math.sin(a) * 180;
+                return 1 - occlusion(px, py) / 0.92;
+              });
             if (!still && ambient) {
               ambient.sky(ctx, {
                 t,
@@ -1040,13 +1142,17 @@ function start(
       if (life) w2.__sky.plane = life.plane(t);
     }
     if (frames === 1) {
-      atmCanvas.dataset.ready = "";
-      cloudCanvas.dataset.ready = "";
+      // VOL mode: the volumetric layer marks its two canvases when it has drawn (mountVol), and the fallback's stars
+      // stay until then.
+      if (!(VOL && volOn)) {
+        atmCanvas.dataset.ready = "";
+        cloudCanvas.dataset.ready = "";
+      }
       ptsCanvas.dataset.ready = "";
       // The server-rendered first-paint fallback (src/components/sky/SkyFallback.tsx) has done its job: it fades out
       // over 400ms and is then hidden (globals.css). Never removed: React owns those nodes, and removing them here
       // made the next client navigation throw "removeChild".
-      document.documentElement.dataset.skyFallbackDone = "done";
+      if (!(VOL && volOn) || volDone) document.documentElement.dataset.skyFallbackDone = "done";
     }
     return lightning > 0;
   };
@@ -1171,6 +1277,7 @@ function start(
   };
   const applyMotion = () => {
     reduce = motion.matches;
+    if (VOL && volOn) pushVol();
     sync();
     if (reduce) still();
   };
@@ -1261,6 +1368,8 @@ function start(
     }
     lastLight = -Infinity;
     updateHorizon(true);
+    // VOL mode: the camera's horizon follows the stage scene's (its slot moved).
+    if (VOL && volOn) pushVol();
   };
   const resize = () => {
     atm?.resize();
@@ -1280,7 +1389,8 @@ function start(
     tx = readToken("--text");
     text = `rgb(${tx.map((c) => Math.round(c * 255)).join(",")})`;
     pts = createParticles(ptsCanvas, tx);
-    cloudLayer = createFlatCloudLayer(cloudCanvas);
+    // VOL mode: no flat clouds and no atmosphere; their canvases are the volumetric layer's (mountVol).
+    if (!(VOL && volOn)) cloudLayer = createFlatCloudLayer(cloudCanvas);
     const fixedLand = createLandscape(fixedCanvas);
     if (fixedLand)
       bands.push({
@@ -1295,9 +1405,11 @@ function start(
     ambient = createAmbient(rng, readToken("--signal"), tx, {
       force: DEBUG && q.get("life") === "1",
     });
-    atm = await createAtmosphere(atmCanvas, isDead);
-    if (dead) return;
-    if (!atm) onNoWebGL();
+    if (!(VOL && volOn)) {
+      atm = await createAtmosphere(atmCanvas, isDead);
+      if (dead) return;
+      if (!atm) onNoWebGL();
+    }
     if (DEBUG)
       w2.__sky = {
         state: model.astro.state,
@@ -1313,10 +1425,17 @@ function start(
     resize();
     // The backing runner solves how far each loose text's clouds are thinned (backing.ts clearingFor) and hands
     // the zones back: the cloud layer's mask. A still frame is drawn again with them.
-    backing = startBacking(backingScene, (z: Zone[]) => {
-      cloudLayer?.setZones(z);
-      if (reduce) still();
-    });
+    // VOL mode: no clearing (a volume can't be thinned behind text), so the conservative cloud is judged at full alpha.
+    backing = startBacking(
+      backingScene,
+      VOL && volOn
+        ? undefined
+        : (z: Zone[]) => {
+            cloudLayer?.setZones(z);
+            if (reduce) still();
+          },
+      { clearing: !(VOL && volOn) },
+    );
     ro.observe(ptsCanvas);
     ro.observe(fixedCanvas);
     motion.addEventListener("change", applyMotion);
@@ -1326,6 +1445,7 @@ function start(
     astroLoop();
     if (reduce) still();
     else sync();
+    if (VOL && volOn) void mountVol();
   })();
 
   return () => {
@@ -1335,6 +1455,8 @@ function start(
     window.clearTimeout(astroTimer);
     window.clearTimeout(resizeTimer);
     window.clearTimeout(stillTimer);
+    window.clearTimeout(volTimer);
+    volLayer?.destroy();
     backing?.stop();
     unsubGeom();
     unsubScroll();
