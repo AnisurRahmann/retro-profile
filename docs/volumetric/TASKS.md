@@ -1000,5 +1000,5 @@ finish without them (#295).
 | 3 | Outlines (a)/(b)/(c) per tier | **DONE, nothing passes** | vs the scale-1 mean (no T15 GT on branch); lattice ≤ 0.0070 unreachable on T15's field (ref 0.0082–0.0178), p99 ≤ 10% fails everywhere (#290) |
 | 4 | Decision table, per-tier config, desktop default | **PARTIAL** | table with T14's costs; high 2×2 @ 0.35, medium 4×4 @ 0.3, low 4×4 @ 0.25 (0.35 recommended, blocked by e2e B edge); auto → medium (#291–#293) |
 | 5 | Shots, `lab:gpu`, `lab:tiers` | **PARTIAL** | `.shots/volumetric-lab/T18/` (lab:shots), `tiers.json` (lab:tiers: A 1.5/1.3%, M3 ~4.8%); `lab:gpu` not run (#295) |
-| 6 | Gates, e2e, docs | **DONE** | typecheck, lint, test (624), build, check:bundle; e2e lab-smoke + lab-cloud-at-sun E2E_RESULT; DECISIONS #286–#295 |
+| 6 | Gates, e2e, docs | **DONE** | typecheck, lint, test (624), build, check:bundle; e2e lab-smoke + lab-cloud-at-sun ×3 9/9; DECISIONS #286–#295 |
 <!-- /T18 -->
