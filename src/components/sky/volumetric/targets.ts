@@ -271,9 +271,11 @@ export function createBackgroundLayer(canvas: HTMLCanvasElement, tier: QualityTi
     if (l) gl.uniform1i(l, unit);
   }
   const timer = gl.getExtension("EXT_disjoint_timer_query_webgl2") as { TIME_ELAPSED_EXT: number; GPU_DISJOINT_EXT: number } | null;
-  const pending: WebGLQuery[] = [];
+  const pending: { q: WebGLQuery; frame: number }[] = [];
   const drawMs: number[] = [];
   const drewAt: number[] = [];
+  // T18: measured draws by the renderer's frame index, until drain() hands them over.
+  const done: { frame: number; ms: number }[] = [];
   let frame = 0;
 
   return {
@@ -283,14 +285,16 @@ export function createBackgroundLayer(canvas: HTMLCanvasElement, tier: QualityTi
         canvas.height = height;
       }
     },
-    present(draw) {
+    present(draw, at) {
       frame++;
-      while (timer && pending.length && gl.getQueryParameter(pending[0]!, gl.QUERY_RESULT_AVAILABLE)) {
-        const q = pending.shift()!;
+      while (timer && pending.length && gl.getQueryParameter(pending[0]!.q, gl.QUERY_RESULT_AVAILABLE)) {
+        const { q, frame: f } = pending.shift()!;
         if (!gl.getParameter(timer.GPU_DISJOINT_EXT)) {
-          drawMs.push(gl.getQueryParameter(q, gl.QUERY_RESULT) / 1e6);
+          const ms = gl.getQueryParameter(q, gl.QUERY_RESULT) / 1e6;
+          drawMs.push(ms);
           if (drawMs.length > 16) drawMs.shift();
-        }
+          done.push({ frame: f, ms });
+        } else done.push({ frame: f, ms: NaN });
         gl.deleteQuery(q);
       }
       const u = uniforms();
@@ -299,6 +303,7 @@ export function createBackgroundLayer(canvas: HTMLCanvasElement, tier: QualityTi
       while (drewAt.length && drewAt[0]! <= frame - BG_STATS_FRAMES) drewAt.shift();
       const q = timer && pending.length < BG_PENDING_QUERIES ? gl.createQuery() : null;
       if (q) gl.beginQuery(timer!.TIME_ELAPSED_EXT, q);
+      else if (at !== undefined) done.push({ frame: at, ms: NaN });
       gl.useProgram(p);
       const values = { ...u, uResolution: [canvas.width, canvas.height] } as Record<string, number | number[]>;
       for (const [name, v] of Object.entries(values)) {
@@ -317,8 +322,12 @@ export function createBackgroundLayer(canvas: HTMLCanvasElement, tier: QualityTi
       gl.drawArrays(gl.TRIANGLES, 0, 3);
       if (q) {
         gl.endQuery(timer!.TIME_ELAPSED_EXT);
-        pending.push(q);
+        pending.push({ q, frame: at ?? -1 });
       }
+    },
+    drain() {
+      const out = done.splice(0);
+      return { done: out, oldestPending: pending.length ? pending[0]!.frame : Infinity };
     },
     stats() {
       if (!drawMs.length) return { gpuMs: null, drawMs: [...drawMs] };
@@ -326,7 +335,7 @@ export function createBackgroundLayer(canvas: HTMLCanvasElement, tier: QualityTi
       return { gpuMs: (mean * drewAt.length) / Math.min(frame, BG_STATS_FRAMES), drawMs: [...drawMs] };
     },
     dispose() {
-      pending.forEach((q) => gl.deleteQuery(q));
+      pending.forEach((x) => gl.deleteQuery(x.q));
       gl.deleteProgram(p);
       gl.deleteTexture(blue);
       gl.deleteVertexArray(vao);
@@ -542,7 +551,9 @@ export function createPipeline(gl: WebGL2RenderingContext, tier: QualityTier, ou
       if (reset) {
         // A complete first image: every stale shadow cascade, then every offset of the block, each replacing what it
         // covers, unjittered (a reprojection-off reference is a reset every frame), in one frame.
+        ctx.mark?.("reset");
         bsm.update(ctx, true);
+        ctx.mark?.("reset");
         clock.reset();
         bgClock.reset();
         bgClock.due(ctx.frame.nowMs);
@@ -557,15 +568,18 @@ export function createPipeline(gl: WebGL2RenderingContext, tier: QualityTier, ou
         parts.push("reset");
         swapped = true;
       }
-      // One kind of heavy work per frame (T14): a stale shadow cascade (T12: never with a march), else the background
-      // refresh (time-based), else the march and resolve strips. A paused job resumes on the next frame.
-      const bsmNow = !reset && bsm.update(ctx, false);
-      const bgDue = !reset && !bsmNow && bgClock.due(ctx.frame.nowMs);
+      // T18: a background refresh (time-based) has its frame to itself: no shadow-map tile, no strips. Every other
+      // frame draws at most one shadow-map tile (TIERS[tier].bsmTiles a cascade, ≤ ~1 ms) beside the march and
+      // resolve strips: the march reads the atlas, and a finished cascade is copied in only between two marches.
+      const bgDue = !reset && bgClock.due(ctx.frame.nowMs);
+      if (!reset && !marching) bsm.commit();
+      const bsmNow = !reset && !bgDue && bsm.update(ctx, false);
       if (bsmNow) parts.push("bsm");
       if (bgDue) parts.push("bg");
-      if (!reset && !bsmNow && !bgDue) {
+      if (!reset && !bgDue) {
         if (!marching && clock.due(ctx.frame.nowMs)) marching = newJob(ctx, temporal.jitter);
         if (resolving) {
+          ctx.mark?.("resolve");
           resolveStrip(ctx, resolving, resolving.strip, spread);
           if (++resolving.strip >= spread) {
             resolving = null;
@@ -574,11 +588,13 @@ export function createPipeline(gl: WebGL2RenderingContext, tier: QualityTier, ou
           parts.push("resolve");
         }
         if (marching) {
+          ctx.mark?.("march");
           marchStrip(ctx, marching, marching.strip, spread);
           parts.push("march");
           if (++marching.strip >= spread) {
             // Its resolve starts next frame (the previous one has had as many frames and is done).
             if (resolving) {
+              ctx.mark?.("resolve");
               for (let i = resolving.strip; i < spread; i++) resolveStrip(ctx, resolving, i, spread);
               swapped = true;
             }
@@ -593,20 +609,26 @@ export function createPipeline(gl: WebGL2RenderingContext, tier: QualityTier, ou
       const dt = { uRpDt: Math.max(0, ctx.frame.time - resolvedAt) };
       if (!layered) {
         if (reset || bgDue) {
+          if (!reset) ctx.mark?.("bg");
           pass(ctx, "background", BACKGROUND_MAIN, t!.bg);
           pass(ctx, "display", DISPLAY_MAIN, t!.display!);
         }
         // hold: nothing changed since the last drawn frame, so the canvas keeps showing it.
         if (output.hold && !reset && !marched) return;
+        ctx.mark?.("composite");
         pass(ctx, "composite", COMPOSITE_MAIN, { tex: null, fbo: null, w: ctx.width, h: ctx.height }, dt);
         return;
       }
-      // Layered: a background frame draws no strips, so no frame pays for both.
+      // Layered: a background frame draws no strips and no shadow-map tile, so no frame pays for both.
       const bgNow = reset || bgDue;
-      if (bgNow) pass(ctx, "background", BACKGROUND_MAIN, t!.bg);
-      background?.present(bgNow);
+      if (bgNow) {
+        if (!reset) ctx.mark?.("bg");
+        pass(ctx, "background", BACKGROUND_MAIN, t!.bg);
+      }
+      background?.present(bgNow, ctx.frame.index);
       if (output.hold && !reset && !marched && !bgNow) return;
       const [ow, oh] = layeredSize(ctx.width, ctx.height, sOut);
+      ctx.mark?.("layered");
       pass(ctx, "layered", LAYERED_MAIN, { tex: null, fbo: null, w: ow, h: oh }, { ...dt, uRpLift: output.lift ? 1 : 0, uRpClampViz: output.clampViz ? 1 : 0 });
     },
     dispose() {
@@ -632,6 +654,12 @@ const BSM_MAIN = /* glsl */ `
 void main() {
   vec2 uv = (gl_FragCoord.xy - vec2(float(uBsmCascade) * uBsmSize, 0.0)) / uBsmSize;
   outColor = bsmColumn(uv, uBsmCascade);
+}
+`;
+/** T18: one cascade into the scratch target (n × n), drawn in row tiles. */
+const BSM_TILE_MAIN = /* glsl */ `
+void main() {
+  outColor = bsmColumn(gl_FragCoord.xy / uBsmSize, uBsmCascade);
 }
 `;
 
@@ -677,6 +705,21 @@ function createBsm(gl: WebGL2RenderingContext, tier: QualityTier) {
   const dummy = gl.createTexture()!;
   gl.bindTexture(gl.TEXTURE_2D, dummy);
   gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RGBA16F, 1, 1);
+  // T18: a stale cascade is redrawn here in TIERS[tier].bsmTiles row tiles (one a frame), every tile with the light,
+  // field offset and clock of its first, then copied into the atlas between two marches (commit): the march never
+  // reads a half-drawn cascade, and no frame carries a whole one.
+  const tiles = Math.max(1, Math.min(n, TIERS[tier].bsmTiles));
+  const scratch = gl.createTexture()!;
+  gl.bindTexture(gl.TEXTURE_2D, scratch);
+  gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RGBA16F, n, n);
+  const scratchFbo = gl.createFramebuffer()!;
+  gl.bindFramebuffer(gl.FRAMEBUFFER, scratchFbo);
+  gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, scratch, 0);
+  if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) throw new Error("[vol] BSM scratch incomplete");
+  gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+  type BsmJob = { c: number; light: Vec3; at: [number, number]; time: number; tile: number };
+  let job: BsmJob | null = null;
+  let ready: BsmJob | null = null;
   const drawn: ({ light: Vec3; at: [number, number] } | null)[] = [null, null, null];
   const draws = [0, 0, 0];
   let started = -1;
@@ -707,10 +750,32 @@ function createBsm(gl: WebGL2RenderingContext, tier: QualityTier) {
     draws[c]!++;
   };
 
+  /** One row tile of the job into the scratch target. */
+  const drawTile = (ctx: PassContext, j: BsmJob) => {
+    ctx.mark?.(`bsm${j.c}`);
+    const p = ctx.program("bsm-tile", BSM_TILE_MAIN);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, scratchFbo);
+    gl.viewport(0, 0, n, n);
+    const y0 = Math.floor((j.tile * n) / tiles);
+    const y1 = Math.floor(((j.tile + 1) * n) / tiles);
+    gl.enable(gl.SCISSOR_TEST);
+    gl.scissor(0, y0, n, y1 - y0);
+    ctx.apply(p, { uResolution: [n, n], uTime: j.time, uWeatherOffset: j.at });
+    gl.activeTexture(gl.TEXTURE0 + BSM_UNIT);
+    gl.bindTexture(gl.TEXTURE_2D, dummy);
+    const l = lights(j.light);
+    l[j.c] = j.light;
+    set(p, l, [0, 0, 0, 0, 0, 0], false, j.c);
+    ctx.fullscreen();
+    gl.disable(gl.SCISSOR_TEST);
+    j.tile++;
+  };
+
   return {
     /**
-     * Draws stale cascades: every one (`all`, after a reset) or at most one, the stalest first (near first). Returns
-     * whether it drew any (T14: the frame's tag).
+     * Draws stale cascades. `all` (after a reset): every stale one, whole, now. Otherwise (T18) one row tile of the
+     * stalest cascade (near first) into the scratch target; the finished cascade waits for commit(). Returns whether
+     * it drew (the frame's tag). The refresh triggers are T12's (bsmStale).
      */
     update(ctx: PassContext, all: boolean): boolean {
       if (started < 0) started = ctx.frame.nowMs;
@@ -720,14 +785,45 @@ function createBsm(gl: WebGL2RenderingContext, tier: QualityTier) {
       const light = bsmKeyLight(u);
       if (light[1] < BSM_MIN_LY) return false;
       let drew = false;
-      for (let c = 0; c < 3; c++) {
-        if (!bsmStale(drawn[c]!, light, ctx.weather.offset, (2 * BSM_EXTENT_KM[c]!) / n, GEOMETRY_MAP_KM)) continue;
-        draw(ctx, c, light);
-        drew = true;
-        if (!all) break;
+      if (all) {
+        job = ready = null;
+        for (let c = 0; c < 3; c++) {
+          if (!bsmStale(drawn[c]!, light, ctx.weather.offset, (2 * BSM_EXTENT_KM[c]!) / n, GEOMETRY_MAP_KM)) continue;
+          ctx.mark?.(`bsm${c}`);
+          draw(ctx, c, light);
+          drew = true;
+        }
+      } else if (!ready) {
+        if (!job) {
+          for (let c = 0; c < 3; c++) {
+            if (!bsmStale(drawn[c]!, light, ctx.weather.offset, (2 * BSM_EXTENT_KM[c]!) / n, GEOMETRY_MAP_KM)) continue;
+            job = { c, light: [...light] as Vec3, at: [ctx.weather.offset[0], ctx.weather.offset[1]], time: ctx.frame.time, tile: 0 };
+            break;
+          }
+        }
+        if (job) {
+          drawTile(ctx, job);
+          drew = true;
+          if (job.tile >= tiles) [ready, job] = [job, null];
+        }
       }
       if (typeof window !== "undefined" && window.__vol) window.__vol.bsm = { draws: [...draws], seconds: (lastNow - started) / 1000 };
       return drew;
+    },
+    /** T18: copies a finished cascade into the atlas (call between marches, so one march reads one atlas). */
+    commit(): boolean {
+      if (!ready) return false;
+      const j = ready;
+      ready = null;
+      gl.disable(gl.SCISSOR_TEST);
+      gl.bindFramebuffer(gl.READ_FRAMEBUFFER, scratchFbo);
+      gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, fbo);
+      gl.blitFramebuffer(0, 0, n, n, j.c * n, 0, (j.c + 1) * n, n, gl.COLOR_BUFFER_BIT, gl.NEAREST);
+      gl.bindFramebuffer(gl.READ_FRAMEBUFFER, null);
+      gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, null);
+      drawn[j.c] = { light: j.light, at: j.at };
+      draws[j.c]!++;
+      return true;
     },
     /** Binds the atlas and sets the lookup's uniforms on a program that reads it (the march). */
     bind(p: WebGLProgram, ctx: PassContext) {
@@ -742,7 +838,9 @@ function createBsm(gl: WebGL2RenderingContext, tier: QualityTier) {
     dispose() {
       gl.deleteTexture(tex);
       gl.deleteTexture(dummy);
+      gl.deleteTexture(scratch);
       gl.deleteFramebuffer(fbo);
+      gl.deleteFramebuffer(scratchFbo);
     },
   };
 }

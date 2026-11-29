@@ -24,12 +24,17 @@ export type TierConstants = {
    */
   pattern: 2 | 4;
   marchHz: number;
+  /**
+   * T18: a stale shadow-map cascade is redrawn in this many row tiles, one per frame, into a scratch target and copied
+   * into the atlas once complete (targets.ts createBsm), so no frame carries more than ~1 ms of shadow-map work.
+   */
+  bsmTiles: number;
 };
 
 export const TIERS: Record<QualityTier, TierConstants> = {
-  high: { steps: 192, lightSteps: 3, bsmSize: 512, scale: 0.35, pattern: 4, marchHz: 15 },
-  medium: { steps: 128, lightSteps: 3, bsmSize: 256, scale: 0.3, pattern: 4, marchHz: 15 },
-  low: { steps: 96, lightSteps: 3, bsmSize: 256, scale: 0.25, pattern: 4, marchHz: 15 },
+  high: { steps: 192, lightSteps: 3, bsmSize: 512, scale: 0.35, pattern: 4, marchHz: 15, bsmTiles: 8 },
+  medium: { steps: 128, lightSteps: 3, bsmSize: 256, scale: 0.3, pattern: 4, marchHz: 15, bsmTiles: 4 },
+  low: { steps: 96, lightSteps: 3, bsmSize: 256, scale: 0.25, pattern: 4, marchHz: 15, bsmTiles: 4 },
 };
 
 /**
@@ -38,10 +43,13 @@ export const TIERS: Record<QualityTier, TierConstants> = {
  */
 export const NOISE_SIZE = { shape: 128, detail: 32 } as const;
 
-/** Frame-time targets (ms of GPU per frame) the lab must meet (T7 measures them with pnpm lab:gpu). */
+/**
+ * Frame-time targets the lab must meet (pnpm lab:gpu), layered output, GPU summed over both canvases plus the
+ * browser compositor: `ms` the mean, `p99Ms` and `maxMs` single frames (T18, the owner's budget; was 2.5 ms mean).
+ */
 export const GPU_TARGETS = {
-  high: { width: 1920, height: 1080, dpr: 2, ms: 2.5 },
-  low: { width: 375, height: 812, dpr: 3, ms: 3 },
+  high: { width: 1920, height: 1080, dpr: 2, ms: 4, p99Ms: 6, maxMs: 8 },
+  low: { width: 375, height: 812, dpr: 3, ms: 3, p99Ms: 8, maxMs: 8 },
 } as const;
 
 // ─── Geometry (emitted into GLSL as #defines by assemble.ts) ─────────────────────────────────────────────────────
@@ -481,6 +489,11 @@ export type PassContext = {
   fullscreen(): void;
   /** This frame's uniform values (T12: the shadow map's refresh reads the key light). */
   uniforms?: CloudUniforms;
+  /**
+   * T18, debug builds: the GPU work from here to the next mark (or the frame's end) is timed as pass `label`
+   * (__vol.passTimes). Absent or a no-op in a release build.
+   */
+  mark?(label: string): void;
 };
 
 export type CloudPipeline = {
@@ -515,10 +528,15 @@ export type PipelineOutput = {
 /** out=layered: the background canvas, drawn when asked on its own context; the browser keeps showing it between. */
 export type BackgroundLayer = {
   resize(width: number, height: number): void;
-  /** Once per frame: draw now (the BG cadence or a reset) or leave the canvas as it is. */
-  present(draw: boolean): void;
+  /** Once per frame: draw now (the BG cadence or a reset) or leave the canvas as it is. `frame` = FrameInfo.index. */
+  present(draw: boolean, frame?: number): void;
   /** Amortised GPU ms per frame (per-draw ms × draws per frame), and the last measured draws (ms). */
   stats(): { gpuMs: number | null; drawMs: number[] };
+  /**
+   * T18: the draws measured since the last call, by frame (ms NaN: drawn without a query), and the oldest frame whose
+   * draw is still in flight (Infinity: none), so the renderer can sum both canvases per frame.
+   */
+  drain?(): { done: { frame: number; ms: number }[]; oldestPending: number };
   dispose(): void;
 };
 export type CreatePipeline = (
@@ -609,6 +627,15 @@ export type VolDebug = {
   passes?: Record<string, { n: number; ms: number; max: number }>;
   /** T14: the slowest measured frame of those, resets excluded. */
   gpuFrameMaxMs?: number;
+  /**
+   * T18, debug builds: GPU ms per pass (PassContext.mark labels, + "bglayer", the background canvas) over the last
+   * 600 complete frames: frames it ran in, mean and max ms in those frames.
+   */
+  passTimes?: Record<string, { n: number; ms: number; max: number }>;
+  /** T18: per-frame GPU ms summed over both canvases (resets excluded), last 600 complete frames. */
+  frameStats?: { n: number; mean: number; p99: number; max: number; over8: number };
+  /** T18: the slowest frames of those, with what each pass cost in them. */
+  spikes?: { ms: number; tag: string; passes: Record<string, number> }[];
   /**
    * T14, the lab's measurement hook: freeze the clock without dropping the history, pause drawing (the canvas keeps
    * its last frame), move the clock and the field by `seek` s, restart the history, or restart `passes`.

@@ -47,6 +47,17 @@ const GPU_MEAN_FRAMES = 60;
 const MAX_PENDING_QUERIES = 8;
 /** T14: measured frames kept for __vol.passes (GPU ms by what the frame drew) and __vol.gpuFrameMaxMs. */
 const PASS_FRAMES = 600;
+/**
+ * T18: debug builds time every pass (PassContext.mark), a frame's queries back to back (they can't nest), so the
+ * frame's GPU time is their sum. A release build keeps one query per frame and no marks (DECISIONS #120).
+ */
+const DEBUG = process.env.NODE_ENV !== "production" || process.env.NEXT_PUBLIC_SKY_DEBUG === "1" || process.env.NEXT_PUBLIC_E2E === "1";
+/** T18: segments in flight with per-pass timing (~6 a frame, results ~3–6 frames late). */
+const MAX_PENDING_SEGMENTS = 96;
+/** T18: the slowest frames kept in __vol.spikes. */
+const SPIKES_KEPT = 12;
+/** T18: a frame over this (ms, both canvases) counts in frameStats.over8 (the budget's cap). */
+const FRAME_CAP_MS = 8;
 const CELL_REFRESH_MS = 1000;
 
 function compile(gl: WebGL2RenderingContext, type: number, src: string): WebGLShader {
@@ -342,11 +353,80 @@ export async function startRenderer(canvas: HTMLCanvasElement, initial: LabState
 
   const listeners = new Set<(t: FrameTime) => void>();
   const times: FrameTime[] = [];
-  const pending: { q: WebGLQuery; tag: string }[] = [];
   let lastGpu: number | null = null;
   const gpuWindow: number[] = [];
   // T14: every measured frame's GPU time with the pipeline's tag for it (what it drew besides the composite).
   const tagged: { tag: string; ms: number }[] = [];
+  // T18: the frame's timer segments (one per frame in a release build, one per pass in a debug build), summed per
+  // frame, then with the background canvas's draw of that frame (both canvases' GPU time per frame).
+  const pending: { q: WebGLQuery; frame: number; label: string }[] = [];
+  const frameTag = new Map<number, string>();
+  const partial = new Set<number>();
+  let acc: { frame: number; ms: number; passes: Record<string, number> } | null = null;
+  const cloudDone: { frame: number; ms: number; tag: string; passes: Record<string, number> }[] = [];
+  const bgMs = new Map<number, number>();
+  const complete: { ms: number; tag: string; passes: Record<string, number> }[] = [];
+  let open = false;
+  let curFrame = 0;
+  const mark = (label: string) => {
+    if (!timer || output.gt) return;
+    if (open) gl.endQuery(timer.TIME_ELAPSED_EXT);
+    open = false;
+    if (pending.length >= (DEBUG ? MAX_PENDING_SEGMENTS : MAX_PENDING_QUERIES)) {
+      partial.add(curFrame);
+      return;
+    }
+    const q = gl.createQuery();
+    if (!q) return;
+    gl.beginQuery(timer.TIME_ELAPSED_EXT, q);
+    open = true;
+    pending.push({ q, frame: curFrame, label });
+  };
+  const flushAcc = () => {
+    const a = acc!;
+    acc = null;
+    const tag = frameTag.get(a.frame) ?? "";
+    for (const k of frameTag.keys()) {
+      if (k > a.frame) break;
+      frameTag.delete(k);
+    }
+    if (partial.delete(a.frame)) return;
+    lastGpu = a.ms;
+    gpuWindow.push(a.ms);
+    if (gpuWindow.length > GPU_MEAN_FRAMES) gpuWindow.shift();
+    tagged.push({ tag, ms: a.ms });
+    if (tagged.length > PASS_FRAMES) tagged.shift();
+    cloudDone.push({ frame: a.frame, ms: a.ms, tag, passes: a.passes });
+  };
+  /** Reads every finished segment; a frame is summed once none of its segments is in flight. */
+  const readQueries = () => {
+    while (timer && pending.length && gl.getQueryParameter(pending[0]!.q, gl.QUERY_RESULT_AVAILABLE)) {
+      const { q, frame, label } = pending.shift()!;
+      if (gl.getParameter(timer.GPU_DISJOINT_EXT)) partial.add(frame);
+      const ms = gl.getQueryParameter(q, gl.QUERY_RESULT) / 1e6;
+      gl.deleteQuery(q);
+      if (acc && acc.frame !== frame) flushAcc();
+      acc ??= { frame, ms: 0, passes: {} };
+      acc.ms += ms;
+      acc.passes[label] = (acc.passes[label] ?? 0) + ms;
+    }
+    if (acc && (pending.length ? pending[0]!.frame !== acc.frame : acc.frame < curFrame)) flushAcc();
+    // Both canvases: a cloud frame is complete once the background canvas has no draw of it (or older) in flight.
+    const d = bgLayer?.drain?.();
+    if (d) for (const { frame, ms } of d.done) bgMs.set(frame, ms);
+    const oldest = d ? d.oldestPending : Infinity;
+    while (cloudDone.length && cloudDone[0]!.frame < oldest) {
+      const c = cloudDone.shift()!;
+      const b = bgMs.get(c.frame);
+      for (const k of bgMs.keys()) {
+        if (k > c.frame) break;
+        bgMs.delete(k);
+      }
+      if (b !== undefined && Number.isNaN(b)) continue;
+      complete.push({ ms: c.ms + (b ?? 0), tag: c.tag, passes: b === undefined ? c.passes : { ...c.passes, bglayer: b } });
+      if (complete.length > PASS_FRAMES) complete.shift();
+    }
+  };
   const debug: VolDebug = {
     frames: 0,
     ready: false,
@@ -371,7 +451,7 @@ export async function startRenderer(canvas: HTMLCanvasElement, initial: LabState
     if (c.freeze !== undefined) debug.state = state = { ...state, freeze: c.freeze };
     if (c.pause !== undefined) paused = c.pause;
     if (c.seek) seek += c.seek;
-    if (c.resetStats) tagged.length = 0;
+    if (c.resetStats) tagged.length = complete.length = 0;
     if (c.invalidate) {
       pipeline.invalidate();
       review.reset();
@@ -430,28 +510,18 @@ export async function startRenderer(canvas: HTMLCanvasElement, initial: LabState
     const info: FrameInfo = { nowMs: now, dt, time, index: index++ };
     uniforms = uniformsFor(scene, state, weather!, info, width, height, skySh.get(skyShInputFor(scene, state.cov), now));
 
-    // GPU time: one query per frame, read back when the result is available (a few frames later).
-    while (timer && pending.length && gl.getQueryParameter(pending[0]!.q, gl.QUERY_RESULT_AVAILABLE)) {
-      const { q, tag } = pending.shift()!;
-      if (!gl.getParameter(timer.GPU_DISJOINT_EXT)) {
-        lastGpu = gl.getQueryParameter(q, gl.QUERY_RESULT) / 1e6;
-        gpuWindow.push(lastGpu);
-        if (gpuWindow.length > GPU_MEAN_FRAMES) gpuWindow.shift();
-        tagged.push({ tag, ms: lastGpu });
-        if (tagged.length > PASS_FRAMES) tagged.shift();
-      }
-      gl.deleteQuery(q);
-    }
-    // gt=1 times each of its draws itself (T15, gt.ts), and timer queries can't nest.
-    const q = timer && !output.gt && pending.length < MAX_PENDING_QUERIES ? gl.createQuery() : null;
-    if (q) gl.beginQuery(timer!.TIME_ELAPSED_EXT, q);
+    // GPU time: the frame's segments, read back when available (a few frames later). gt=1 times each of its draws
+    // itself (T15, gt.ts), and timer queries can't nest, so it gets none (mark is a no-op).
+    curFrame = info.index;
+    readQueries();
+    mark(DEBUG ? "other" : "frame");
     try {
       const view = debugView(state.debug);
       if (view) {
         const ctx: DebugContext = { gl, width, height, frame: info, noise, weather: weather!, program, apply, fullscreen };
         view.draw(ctx);
       } else {
-        const ctx: PassContext = { gl, tier, width, height, frame: info, weather: weather!, program, apply, fullscreen, uniforms };
+        const ctx: PassContext = { gl, tier, width, height, frame: info, weather: weather!, program, apply, fullscreen, uniforms, mark: DEBUG ? mark : undefined };
         const rendered = review.before(pipeline, state);
         if (rendered) pipeline.render(ctx);
         review.after(ctx, state, rendered && (pipeline.fresh?.() ?? true));
@@ -462,10 +532,9 @@ export async function startRenderer(canvas: HTMLCanvasElement, initial: LabState
       cancelAnimationFrame(raf);
       throw e;
     } finally {
-      if (q) {
-        gl.endQuery(timer!.TIME_ELAPSED_EXT);
-        pending.push({ q, tag: debugView(state.debug) ? "debug" : (pipeline.tag?.() ?? "") });
-      }
+      if (open) gl.endQuery(timer!.TIME_ELAPSED_EXT);
+      open = false;
+      frameTag.set(info.index, debugView(state.debug) ? "debug" : (pipeline.tag?.() ?? ""));
     }
 
     const ft: FrameTime = { gpuMs: lastGpu, cpuMs: performance.now() - t0, rafMs, tier };
@@ -488,6 +557,31 @@ export async function startRenderer(canvas: HTMLCanvasElement, initial: LabState
       for (const p of Object.values(passes)) p.ms /= p.n;
       debug.passes = passes;
       debug.gpuFrameMaxMs = max;
+    }
+    if (debug.frames % 30 === 0 && complete.length) {
+      // T18: both canvases per frame, resets excluded; and what each pass costs in the frames it runs in.
+      const real = complete.filter((f) => !f.tag.includes("reset"));
+      const ms = real.map((f) => f.ms).sort((a, b) => a - b);
+      const n = ms.length;
+      debug.frameStats = n
+        ? { n, mean: ms.reduce((a, b) => a + b, 0) / n, p99: ms[Math.min(n - 1, Math.ceil(n * 0.99) - 1)]!, max: ms[n - 1]!, over8: ms.filter((x) => x > FRAME_CAP_MS).length }
+        : undefined;
+      const passTimes: NonNullable<VolDebug["passTimes"]> = {};
+      for (const f of real) {
+        for (const [label, x] of Object.entries(f.passes)) {
+          const p = (passTimes[label] ??= { n: 0, ms: 0, max: 0 });
+          p.n++;
+          p.ms += x;
+          p.max = Math.max(p.max, x);
+        }
+      }
+      for (const p of Object.values(passTimes)) p.ms /= p.n;
+      debug.passTimes = passTimes;
+      const round = (x: number) => Math.round(x * 100) / 100;
+      debug.spikes = [...real]
+        .sort((a, b) => b.ms - a.ms)
+        .slice(0, SPIKES_KEPT)
+        .map((f) => ({ ms: round(f.ms), tag: f.tag, passes: Object.fromEntries(Object.entries(f.passes).map(([k, v]) => [k, round(v)])) }));
     }
     if (bgLayer) ({ gpuMs: debug.bgGpuMs, drawMs: debug.bgDrawMs } = bgLayer.stats());
     listeners.forEach((cb) => cb(ft));
