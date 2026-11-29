@@ -16,7 +16,7 @@
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import { LAB_PRESETS, type LabState, type QualityTier } from "../../src/components/sky/volumetric/types";
+import { GLSL_CONTRACT, LAB_PRESETS, type LabState, type QualityTier } from "../../src/components/sky/volumetric/types";
 import { gtState, presetState, serialiseLabState } from "../../src/lib/sky/volumetric/lab-state";
 import { sceneFor } from "../../src/lib/sky/volumetric/scene";
 
@@ -45,11 +45,15 @@ export const reviewState = (id: ReviewId, extra: Partial<LabState> = {}): LabSta
 
 const VOL = "src/components/sky/volumetric";
 
-/** The files the model hash covers, relative to the repo root and in name order. */
+/**
+ * The files the model hash covers, relative to the repo root and in name order: the GLSL modules the shaders are
+ * assembled from (GLSL_CONTRACT; T18 merge: T15's debug-views.glsl.ts is a debug readout, not part of the model).
+ */
 export function modelSourcePaths(root = ROOT): string[] {
+  const contract = new Set(Object.values(GLSL_CONTRACT).map((c) => c.file));
   const modules = fs
     .readdirSync(path.join(root, VOL))
-    .filter((f) => f.endsWith(".glsl.ts"))
+    .filter((f) => f.endsWith(".glsl.ts") && contract.has(`${VOL}/${f}`))
     .sort()
     .map((f) => `${VOL}/${f}`);
   return [...modules, `${VOL}/noise-gpu.ts`];
