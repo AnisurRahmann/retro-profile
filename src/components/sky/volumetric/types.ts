@@ -588,7 +588,7 @@ export type VolDebug = {
   bsm?: { draws: number[]; seconds: number };
   /** T12, gt=1: completed sweeps, the last sweep's wall time (ms), frames per sweep and tiles per frame. */
   /** T15: draws so far, the last draw's and the slowest draw's GPU ms (gt.ts times every draw). */
-  gt?: { sweeps: number; sweepMs: number; frames: number; tilesPerFrame: number; tile: number; progress?: number; draws?: number; drawMs?: number; maxDrawMs?: number };
+  gt?: { sweeps: number; sweepMs: number; frames: number; tilesPerFrame: number; tile: number; progress?: number; draws?: number; drawMs?: number; maxDrawMs?: number; rect?: [number, number, number, number] };
   /**
    * T14: GPU ms per frame by what the frame drew besides its composite (the pipeline's tag: "march", "march+bsm",
    * "bsm", "bg", "reset", "" …) over the last 600 measured frames: frames, mean, max. Shares and the 8 ms cap.

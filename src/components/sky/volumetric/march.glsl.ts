@@ -11,7 +11,8 @@
  * sequence). Iterations are capped per tier (VOL_STEPS). Integration: Hillaire's energy-conserving form, each sample
  * adding T · L · (1 − e^(−σ·Δt)).
  *
- * VOL_GT (the ground truth): 10 m inside the shape's support, 50–150 m probes in empty air, ≤ 8000 iterations, a
+ * VOL_GT (the ground truth): 10 m (or half a pixel's footprint, if longer) inside the shape's support, each step's
+ * length jittered, 50–150 m probes in empty air, ≤ 8000 iterations, a
  * fresh hash jitter every frame, and lighting by brute force (lighting.glsl.ts). T15 fixed its contour lines.
  */
 export const marchGlsl = /* glsl */ `
@@ -39,6 +40,11 @@ const int MARCH_EMPTY_RUN = 8;
 const float MARCH_GT_FINE = 0.01;
 const float MARCH_GT_EMPTY = 0.1;
 const int MARCH_GT_ITER = 8000;
+// T15: beyond ~16 km a 10-m step is far finer than a pixel (B's horizon rays cross ~300 km of the layer, and one such
+// 32-px tile outlasted the GPU's timeout and lost the context), so the fine step is at least this fraction of the
+// pixel's footprint at the sample's distance. Every fine step's length is drawn from 0.5–1.5 × that (the R2
+// sequence's second axis), so the samples never sit on a lattice either.
+const float MARCH_GT_FOOT = 0.5;
 
 // The view ray's span inside the cloud shell (tStart, tEnd); tEnd <= tStart = no clouds on this ray.
 vec2 marchSpan(vec3 ro, vec3 rd) {
@@ -141,7 +147,12 @@ vec4 marchClouds(vec3 ro, vec3 rd) {
         continue;
       }
       float sigma = cloudDensity(p, 0.0);
+#ifdef VOL_GT
+      float dt = max(fine, t * MARCH_GT_FOOT * 2.0 * uTanHalfFov / max(uViewport.y, 1.0)) *
+        (0.5 + fract(jitter * 7.31 + float(i) * 0.75487767));
+#else
       float dt = fine;
+#endif
       if (sigma > 0.0) {
         empty = 0;
         float a = exp(-sigma * dt);
