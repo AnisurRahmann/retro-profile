@@ -437,7 +437,8 @@ export async function startRenderer(canvas: HTMLCanvasElement, initial: LabState
       }
       gl.deleteQuery(q);
     }
-    const q = timer && pending.length < MAX_PENDING_QUERIES ? gl.createQuery() : null;
+    // gt=1 times each of its draws itself (T15, gt.ts), and timer queries can't nest.
+    const q = timer && !output.gt && pending.length < MAX_PENDING_QUERIES ? gl.createQuery() : null;
     if (q) gl.beginQuery(timer!.TIME_ELAPSED_EXT, q);
     try {
       const view = debugView(state.debug);

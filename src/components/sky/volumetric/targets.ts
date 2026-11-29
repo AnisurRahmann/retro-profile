@@ -29,7 +29,8 @@
  *   4. layered    every frame, at s_out: reprojectLayered (A = 1 − T, C = D(c + T·b) − T·D(b))
  */
 import { blueNoise } from "@/lib/sky/volumetric/noise";
-import { assembleFragment, GT_MARKER, VERTEX_SHADER } from "./assemble";
+import { assembleFragment, VERTEX_SHADER } from "./assemble";
+import { createGtPipeline } from "./gt";
 import {
   CLOUD_UNIFORMS,
   GEOMETRY,
@@ -99,7 +100,6 @@ const MARCH_SLACK_MS = 4;
 const UNIT = { march: 4, history: 5, clouds: 6, vel: 7, bg: 8, display: 9 } as const;
 /** T12: the Beer shadow map's atlas (10 and 11 are the review mean's, renderer.ts) and the GT image. */
 const BSM_UNIT = 12;
-const GT_UNIT = 13;
 type Unit = keyof typeof UNIT;
 const SAMPLER: Record<Unit, string> = { march: "uRpMarch", history: "uRpHistory", clouds: "uRpClouds", vel: "uRpVel", bg: "uRpBg", display: "uRpDisplay" };
 
@@ -743,167 +743,6 @@ function createBsm(gl: WebGL2RenderingContext, tier: QualityTier) {
       gl.deleteTexture(tex);
       gl.deleteTexture(dummy);
       gl.deleteFramebuffer(fbo);
-    },
-  };
-}
-
-// ─── The ground truth (T12, gt=1) ────────────────────────────────────────────────────────────────────────────────
-
-/**
- * GT tiles (px): small enough that one draw through the worst cloud stays far under the watchdog (a 64² tile through
- * thin fringe lost the context, and B's low sun lost it at 16²). Tiles per frame adapt to the frame's GPU time (or
- * its interval, whichever is longer): up while < GT_FAST_MS, halved above GT_SLOW_MS. Each tile is flushed as its
- * own submission.
- */
-const GT_TILE = 4;
-const GT_FAST_MS = 60;
-const GT_SLOW_MS = 120;
-const GT_MAX_PER_FRAME = 1024;
-
-/** The tile order: a stride coprime to the count, so each frame's tiles are spread over the screen (even cost). */
-export function gtStride(count: number): number {
-  const gcd = (a: number, b: number): number => (b ? gcd(b, a % b) : a);
-  for (const p of [7919, 7907, 7901, 6007, 4999]) if (gcd(p, count) === 1) return p;
-  return 1;
-}
-
-const GT_MAIN = `${GT_MARKER}
-uniform vec2 uGtJitter;
-void main() {
-  outColor = marchClouds(uCamPos, viewRay((gl_FragCoord.xy - 0.5 + uGtJitter) / uResolution));
-}
-`;
-const GT_COMPOSITE_MAIN = /* glsl */ `
-uniform sampler2D uGtImage;
-void main() {
-  vec4 c = texelFetch(uGtImage, ivec2(gl_FragCoord.xy), 0);
-  outColor = vec4(displayColor(c.rgb + c.a * background(viewRay(vUv))), 1.0);
-}
-`;
-
-/** The R2 sequence (Roberts 2018): a sub-pixel offset per sweep, so the mean is box-filtered over each pixel. */
-export const gtJitter = (k: number): [number, number] => [(0.5 + k * 0.7548776662) % 1, (0.5 + k * 0.5698402909) % 1];
-
-/**
- * gt=1: every pixel at scale 1 with VOL_GT's brute-force sampling, drawn in scissored tiles over several frames (one
- * long draw trips the GPU watchdog and loses the context on macOS). Each finished sweep is one sample of the
- * reference mean (fresh() is true on that frame only); the renderer's accum folds it in.
- */
-function createGtPipeline(gl: WebGL2RenderingContext): VolPipeline {
-  let img: { tex: WebGLTexture; fbo: WebGLFramebuffer; w: number; h: number } | null = null;
-  const dummy = gl.createTexture()!;
-  gl.bindTexture(gl.TEXTURE_2D, dummy);
-  gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RGBA16F, 1, 1);
-  const tile = GT_TILE;
-  let perFrame = 1;
-  let lastNow = -1;
-  let fence: WebGLSync | null = null;
-  let next = 0;
-  let sweep = 0;
-  let fresh = false;
-  let sweepStart = 0;
-  let frames = 0;
-  let stats = { sweeps: 0, sweepMs: 0, frames: 0, tilesPerFrame: perFrame, tile };
-
-  const free = () => {
-    if (!img) return;
-    gl.deleteTexture(img.tex);
-    gl.deleteFramebuffer(img.fbo);
-    img = null;
-  };
-  const resize = (w: number, h: number) => {
-    if (img && img.w === w && img.h === h) return;
-    free();
-    const tex = gl.createTexture()!;
-    gl.bindTexture(gl.TEXTURE_2D, tex);
-    gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RGBA32F, w, h);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
-    const fbo = gl.createFramebuffer()!;
-    gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
-    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0);
-    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-    img = { tex, fbo, w, h };
-    next = 0;
-  };
-
-  return {
-    resize,
-    invalidate() {
-      next = 0;
-    },
-    fresh: () => fresh,
-    render(ctx) {
-      resize(ctx.width, ctx.height);
-      fresh = false;
-      const x = img!;
-      const cols = Math.ceil(x.w / tile);
-      const count = cols * Math.ceil(x.h / tile);
-      if (next === 0) {
-        sweepStart = ctx.frame.nowMs;
-        frames = 0;
-      }
-      frames++;
-      // One batch in flight at a time: rAF runs at 60 Hz whatever the GPU's backlog, and a growing queue is what trips
-      // the watchdog. The batch's wall time from submit to its fence (≈ its GPU time) sizes the next one.
-      // A lost context draws nothing and its fences fail at once: without this the sweeps would race through and the
-      // mean would fold in blank images (B's GT did, twice).
-      if (gl.isContextLost()) throw new Error("[vol] gt: WebGL context lost");
-      if (fence) {
-        const status = gl.clientWaitSync(fence, 0, 0);
-        if (status === gl.TIMEOUT_EXPIRED) return;
-        if (status === gl.WAIT_FAILED) throw new Error("[vol] gt: fence failed");
-        gl.deleteSync(fence);
-        fence = null;
-        const cost = ctx.frame.nowMs - lastNow;
-        if (cost > GT_SLOW_MS) perFrame = Math.max(1, perFrame >> 1);
-        else if (cost < GT_FAST_MS) perFrame = Math.min(GT_MAX_PER_FRAME, perFrame + Math.max(1, perFrame >> 3));
-      }
-      lastNow = ctx.frame.nowMs;
-      const p = ctx.program("gt", GT_MAIN);
-      gl.bindFramebuffer(gl.FRAMEBUFFER, x.fbo);
-      gl.viewport(0, 0, x.w, x.h);
-      ctx.apply(p, { uResolution: [x.w, x.h], uFrame: sweep });
-      gl.uniform2fv(gl.getUniformLocation(p, "uGtJitter"), gtJitter(sweep));
-      gl.activeTexture(gl.TEXTURE0 + BSM_UNIT);
-      gl.bindTexture(gl.TEXTURE_2D, dummy);
-      gl.uniform1i(gl.getUniformLocation(p, "uBsmMap"), BSM_UNIT);
-      gl.enable(gl.SCISSOR_TEST);
-      const stride = gtStride(count);
-      for (let k = 0; k < perFrame && next < count; k++, next++) {
-        const i = (next * stride) % count;
-        gl.scissor((i % cols) * tile, Math.floor(i / cols) * tile, tile, tile);
-        ctx.fullscreen();
-        // Each tile its own command buffer, so no single submission runs into the GPU watchdog.
-        gl.flush();
-      }
-      gl.disable(gl.SCISSOR_TEST);
-      fence = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
-      gl.flush();
-      if (next < count) {
-        if (typeof window !== "undefined" && window.__vol) window.__vol.gt = { ...stats, progress: next / count, tilesPerFrame: perFrame };
-        return;
-      }
-      // A sweep is complete: present it (one sample of the mean).
-      const c = ctx.program("gt-composite", GT_COMPOSITE_MAIN);
-      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-      gl.viewport(0, 0, ctx.width, ctx.height);
-      ctx.apply(c);
-      gl.activeTexture(gl.TEXTURE0 + GT_UNIT);
-      gl.bindTexture(gl.TEXTURE_2D, x.tex);
-      gl.uniform1i(gl.getUniformLocation(c, "uGtImage"), GT_UNIT);
-      ctx.fullscreen();
-      fresh = true;
-      sweep++;
-      next = 0;
-      const ms = ctx.frame.nowMs - sweepStart;
-      stats = { sweeps: sweep, sweepMs: ms, frames, tilesPerFrame: perFrame, tile };
-      if (typeof window !== "undefined" && window.__vol) window.__vol.gt = stats;
-    },
-    dispose() {
-      free();
-      if (fence) gl.deleteSync(fence);
-      gl.deleteTexture(dummy);
     },
   };
 }
