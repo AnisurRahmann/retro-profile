@@ -117,8 +117,10 @@ describe("the ground truths' URLs and names", () => {
     for (const id of REVIEW_IDS) {
       const p = gtPath(id);
       expect(p.startsWith("/lab/clouds?")).toBe(true);
-      expect(parseLabState(p.slice(LAB_QUERY)), id).toMatchObject({ gt: 1, scale: 1, reproject: 0, out: "single", accum: GT_MIN_ACCUM, tier: GT_TIER, seed: 1 });
+      expect(parseLabState(p.slice(LAB_QUERY)), id).toMatchObject({ gt: 1, scale: 1, reproject: 0, out: "single", accum: GT_MIN_ACCUM, tier: GT_TIER, seed: reviewState(id).seed });
     }
+    // M4 #297: A (and A-away) carry the seed lab:seeds chose; B and C keep seed 1.
+    expect([gtPath("A"), gtPath("A-away"), gtPath("B"), gtPath("C")].map((p) => parseLabState(p.slice(LAB_QUERY)).seed)).toEqual([168, 168, 1, 1]);
   });
 
   it("each ground truth is its preset's: A-away is A turned 180° from the sun, B keeps its edge cell", () => {

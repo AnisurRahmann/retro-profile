@@ -178,7 +178,7 @@ describe("serialiseLabState", () => {
   it("writes every field, empty for null and 0/1 for booleans", () => {
     expect(serialiseLabState(DEFAULTS)).toBe(
       "date=2026-12-15&t=11%3A00&cov=0.38&type=cumulus&wind=15&from=270&precip=0" +
-        "&tier=high&sunAz=&sunEl=&cloudAtSun=0&freeze=0&seed=1&view=&debug=" +
+        "&tier=high&sunAz=&sunEl=&cloudAtSun=0&freeze=0&seed=168&view=&debug=" +
         "&scale=&reproject=1&accum=0&out=layered&sout=&hold=0&lift=1&clampviz=0&gt=0",
     );
   });

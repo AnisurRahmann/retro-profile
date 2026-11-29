@@ -238,7 +238,7 @@ export const LAB_DEFAULTS: LabState = {
   sunEl: null,
   cloudAtSun: "off",
   freeze: false,
-  seed: 1,
+  seed: 168, // M4 #297: lab:seeds' top qualifying seed for A on the T15–T18 field (seed 1 covers A's sun)
   view: null,
   debug: "",
   scale: null,
@@ -252,9 +252,9 @@ export const LAB_DEFAULTS: LabState = {
   gt: 0,
 };
 export const LAB_PRESETS: Record<"A" | "B" | "C", Partial<LabState>> = {
-  A: { t: "11:00", type: "cumulus", cov: 0.38, wind: 15, from: 270 },
-  B: { t: "16:45", type: "cumulus", cov: 0.4, wind: 10, from: 300, cloudAtSun: "edge" },
-  C: { t: "13:00", type: "stratus", cov: 0.95, wind: 15, from: 270 },
+  A: { t: "11:00", type: "cumulus", cov: 0.38, wind: 15, from: 270, seed: 168 },
+  B: { t: "16:45", type: "cumulus", cov: 0.4, wind: 10, from: 300, cloudAtSun: "edge", seed: 1 },
+  C: { t: "13:00", type: "stratus", cov: 0.95, wind: 15, from: 270, seed: 1 },
 };
 
 // ─── Scene (T0, src/lib/sky/volumetric/scene.ts): LabState → the physical inputs ───────────────────────────────────

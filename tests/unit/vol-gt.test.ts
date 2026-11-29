@@ -51,13 +51,16 @@ describe("the ground truth's adaptive tiles (T15)", () => {
       { x: 1050, y: 255, w: 300, h: 300 },
     ];
     const hits = sweep(1440, 900, (k) => (k % 3 === 0 ? 128 : 32), rects);
+    // One assertion over the frame (M4: 1.3 M expect() calls took ~4 s, against vitest's 5 s timeout).
     let inside = 0;
+    let wrong = 0;
     for (let y = 0; y < 900; y++)
       for (let x = 0; x < 1440; x++) {
         const inRect = rects.some((r) => x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h);
-        expect(hits[y * 1440 + x]).toBe(inRect ? 1 : 0);
+        if (hits[y * 1440 + x] !== (inRect ? 1 : 0)) wrong++;
         inside += inRect ? 1 : 0;
       }
+    expect(wrong).toBe(0);
     expect(inside).toBe(2 * 300 * 300);
   });
   it("names the block a tile comes from, then -1 when the sweep is done", () => {

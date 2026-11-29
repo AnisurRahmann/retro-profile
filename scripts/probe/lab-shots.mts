@@ -106,7 +106,11 @@ const refQuery = (id: Preset, tier: string) => `${stateQuery(id, tier)}&scale=1&
 /** A-away: A's camera turned 180° from the sun: the sun's bearing for A (sceneFor) plus 180°. */
 const AWAY_AZ = ((sceneFor(presetState("A")).sun.azDeg + 180) % 360).toFixed(2);
 
-/** The states this file renders. The ground-truth pairs (`<id>-gt`) are not among them: see GT_PAIRS. */
+/**
+ * The states this file renders. The ground-truth pairs (`<id>-gt`) are not among them: see GT_PAIRS. Every URL carries
+ * its preset's seed (`LAB_PRESETS`: A and A-away `seed=168`, M4 #297; B and C `seed=1`).
+ */
+if (!/(^|&)seed=168(&|$)/.test(stateQuery("A"))) throw new Error("[lab] A's URL lost its seed (LAB_PRESETS.A.seed, M4 #297)");
 const STATES: readonly State[] = [
   { id: "A", preset: "A", url: (tier) => stateQuery("A", tier) },
   { id: "B", preset: "B", url: (tier) => stateQuery("B", tier) },

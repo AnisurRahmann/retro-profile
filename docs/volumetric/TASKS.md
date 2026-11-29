@@ -24,7 +24,11 @@ don't collide. The detail goes in `handoffs/<id>.md`.
 | **T12** Lighting and sampling rebuild (BSM, adaptive march, GT) | Claude Code | M2 | `density`, `lighting`, `march`, `bsm` `.glsl.ts`, the BSM and GT parts of `targets.ts`, `TIERS` steps/BSM in `types.ts`, `lab-state.ts` `gt`, `sun-cell.ts`, `PORT.md`, `third_party/three-geospatial/` | inline (the conductor's prompt) |
 | **T14** 4×4 temporal reuse, tier configs, the budget | Claude Code | T12, T13 | `reproject.glsl.ts`, the temporal parts of `targets.ts`, `tiers.ts`, `TIERS` in `types.ts`, the frame-loop wiring in `renderer.ts` | inline (the conductor's prompt) |
 | **M3** Merge and review of T12–T14 | Claude Code | T12–T14 | everything volumetric (review fixes), BRIEF, DECISIONS | inline |
+| **T15** Noise precision, takram scales, one noise size, GT tiling | Claude Code | M3 | `density`/`march` `.glsl.ts` (GT parts), `noise-gpu.ts`, `NOISE_SIZE` in `types.ts`, `gt.ts`, `debug-views*`, `sun-cell.ts` | inline |
+| **T16** Directional sky light, CIE overcast, fireflies | Claude Code | M3 | `lighting.glsl.ts`, `sky-sh.ts` + tests, `uSkySH*` in `types.ts` (+ `background.glsl.ts`, `renderer.ts` lines, #269) | inline |
 | **T17** Seed sweep, GT runner, tier consistency | GLM | M3 | `scripts/probe/lab-*.mts` + package scripts, BRIEF "Tools" (append) | inline (the conductor's prompt) |
+| **T18** Frame-time spikes, outline quality, budget | Claude Code | T15–T17 | `targets.ts`, `reproject.glsl.ts`, `tiers.ts`, `TIERS`/`GPU_TARGETS` in `types.ts`, frame loop in `renderer.ts`, `lab-gpu.mts` | inline |
+| **M4** Merge and review of T15–T18 | Claude Code | T15–T18 | everything volumetric (review fixes), BRIEF, DECISIONS | inline |
 
 **Order.** T1, T2, T3 and T4 can run in parallel once T0 is merged. T5 needs T4, and T6 needs T3. M1 waits for all
 six. Then T7, then T8. T8 ends with status `needs-human`: the owner reviews the lab before anything reaches the home
@@ -1031,3 +1035,118 @@ finish without them (#295).
 | 5 | Shots, `lab:gpu`, `lab:tiers` | **PARTIAL** | `.shots/volumetric-lab/T18/` (lab:shots), `tiers.json` (lab:tiers: A 1.5/1.3%, M3 ~4.8%); `lab:gpu` not run (#295) |
 | 6 | Gates, e2e, docs | **DONE** | typecheck, lint, test (624), build, check:bundle; e2e lab-smoke + lab-cloud-at-sun ×3 9/9; DECISIONS #286–#295 |
 <!-- /T18 -->
+
+<!-- M4 -->
+### M4: merge and review of T15–T18
+
+**Status:** done (2026-11-29, `vol/M4`, worktree `../rp-M4`, merged into `feat/weather-v6`). The lab is **not** signed
+off (below). Nothing touches the home page. DECISIONS #296–#302.
+
+**Merged** (`--no-ff`, gates green after each): `vol/T17-tools` (`180f341`; 606 tests), `vol/T18-perf` (`55d3a28`,
+which carries T16 `2abae0a` and T15's first commit `d3d0576`; 624 tests), then `vol/T15-noise-scale` (`60e9beb`) for
+the two T15 commits T18 lacked (#296). T18 is partial (no clean GPU numbers); it was merged because the scheduling
+and tiers this round documents are its own. Conflicts: `DECISIONS.md` and `TASKS.md` only.
+
+**Review of the branches** (ownership from the hand-offs):
+- **T15:** density, GT march (`MARCH_GT_*`), `gt.ts` (moved out of `targets.ts`, its Request 1), `noise-gpu.ts`,
+  `NOISE_SIZE`, debug views, `sun-cell.ts`; 1 `renderer.ts` line. `vol-gt.test.ts` is real (coverage with mixed
+  tile sizes, the halving rule, rects); its rect test was ~4 s of `expect` calls and now asserts once (#296).
+- **T16:** `lighting.glsl.ts`, `sky-sh.ts`; outside its list `background.glsl.ts` (the anti-sun horizon, #269) and 6
+  `renderer.ts` lines, accepted. `vol-sky-sh.test.ts` is meaningful: constant sky → πL, a one-sided sky against the
+  exact cap integral, 1024 vs 400k projections, every mirrored GLSL literal pinned to `backgroundGlsl`.
+- **T17:** probes, package scripts, BRIEF "Tools"; `vol-lab-tools.test.ts` outside its list (T9/T13 precedent),
+  accepted: 26 tests on the pure parts (decoding, angles, ranking, sidecar validation, hash).
+- **T18:** `targets.ts`, `reproject.glsl.ts`, `tiers.ts`, `TIERS`/`GPU_TARGETS`, the frame loop, `lab-gpu.mts`, and a
+  fix in T17's `lab-model.mts` (hash only GLSL contract modules), accepted. **Outside its list and reverted:** its dev
+  server's `.next-t18` lines in `tsconfig.json`. Its tests pin configuration (tiles, strips, targets, override
+  parsing); the turn-taking between background strips and shadow-map tiles and the commit-between-marches rule have
+  no unit test.
+
+**M4's own changes:** A's seed 168 (`LAB_PRESETS`, `LAB_DEFAULTS`; B and C pin seed 1; #297); `lab:tiers` per-state
+seeds (a bug the seed change exposed, #297); `lab-shots.mts` guards A's seed; the `vol-gt` test fix; BRIEF §3/§5/§7
+(noise format and scales, coverage gate, directional sky light, overcast calibration, fireflies, GT, scheduling, tier
+table, budget, measured numbers, A's URLs); the board rows T15–T18 and M4.
+
+**Run** (`.shots/volumetric-lab/M4/`, `LAB_URL=http://localhost:3019`):
+- `lab:seeds A` → `M4/seeds.json` (2 of 200 qualify: 168, 21; #297).
+- `lab:gt A A-away B C --keep-going` → `.shots/volumetric-lab/gt/`: `A-2f0a7a82.png` (5 min 42 s), `A-away-30282810.png`
+  (5 min 32 s), `C-3eac43d6.png` (1 min 53 s). **B lost its WebGL context after 8.6 s** (sweep 0): no B ground truth.
+- `lab:shots A B C A-away A-ref C-ref A-gt A-away-gt B-gt C-gt`: 28 shots + 28 masked, 112 crops; `sheet.png`,
+  `crops.png`, `masked.png`, `pair-A.png`, `pair-A-gt.png`, `pair-A-away-gt.png`, `pair-C-gt.png` (`pair-B-gt` skipped:
+  no GT), `metrics.json`.
+- `lab:gpu` → `M4/gpu.json`. `lab:tiers` → `M4/tiers.json`, `M4/tiers/`. `lab:refs`: not run, `refs.json` is `[]`.
+- Approximation error: `M4/rt/` (real time per tier and the model alone, DPR 1, frozen, single) against the GTs,
+  `M4/gtcmp.txt`; probes `M4/{rt,ref,cmp,sched}.mts`.
+
+**GPU** (`M4/gpu.json`, layered, sum + comp on the budget cells; frames = both canvases, p99 / max ms; budget: desktop
+mean ≤ 4.0, mobile mean ≤ 3.0, no frame over 8 ms):
+
+| Cell | A | B | C |
+| --- | --- | --- | --- |
+| Desktop high (2×2 @ 0.35) | **7.78** · 17.9 / 24.0 | **9.80** · 21.1 / 26.2 | **5.32** · 11.9 / 15.2 |
+| Desktop medium (auto) | **5.59** · 10.8 / 19.7 | **7.02** · 15.1 / 22.4 | **3.93** · 10.8 / 13.2 |
+| Desktop low (sum only) | 4.49 · 19.6 / 22.6 | 5.82 · 17.2 / 44.4 | 2.63 · 12.2 / 15.7 |
+| Mobile high (sum only) | 4.77 · 11.8 / 13.0 | 6.55 · 15.6 / 16.2 | 2.25 · 7.0 / 8.4 |
+| Mobile medium (sum only) | 3.27 · 8.2 / 10.4 | 4.27 · 10.6 / 15.5 | 1.71 · 6.2 / 7.2 |
+| Mobile low (4×4 @ 0.25) | **3.47** · 6.0 / 8.6 | **4.47** · 11.2 / 13.5 | **2.01** · 3.9 / 5.3 ✓ |
+
+Attribution (#299): 2×2 on high +1.3–2 ms over 4×4; T18's schedule +0.3–0.8 ms mean over `sched=t14`, lower p99 on C,
+no cell under 8 ms max on desktop.
+
+**Approximation error** (real time against the GT, mean |ΔL| / p99 %, per crop g0–g5 + band; targets 3 / 10):
+
+| State | Config | mean range (avg) | p99 range (avg) | fails | Verdict |
+| --- | --- | --- | --- | --- | --- |
+| A | high | 0.38–2.84 (1.81) | 9.2–27.8 (19.9) | p99 6/7 | **FAIL** (p99) |
+| A | medium | 0.47–3.59 (2.59) | 14.9–35.4 (28.0) | mean g2, g3; p99 7/7 | **FAIL** |
+| A | low | 0.51–3.97 (2.85) | 16.9–41.4 (31.1) | mean 5/7; p99 7/7 | **FAIL** |
+| A | model alone | 0.26–2.62 (1.44) | 5.5–27.3 (17.0) | p99 6/7 | FAIL p99 (the model's floor) |
+| A-away | high | 0.64–4.72 (3.00) | 12.8–38.5 (23.2) | mean g0, g3, g5, band; p99 7/7 | **FAIL** |
+| A-away | medium / low | avg 3.89 / 4.20 | avg 28.0 / 30.3 | mean 5/7; p99 7/7 | **FAIL** |
+| A-away | model alone | 0.52–4.49 (2.74) | 11.3–39.1 (22.7) | mean g0, g3, g5; p99 7/7 | FAIL (sunlit sides 3–4% dark) |
+| C | high / medium / low | ≤ 0.90 (0.67–0.72) | 1.8–3.3 (2.6) | 0/7 | **PASS** |
+| B | – | – | – | – | no GT (context lost) |
+
+**Model error** (against photos): **pending**, `refs.json` is `[]`.
+
+**Tier consistency** (`lab:tiers`, sky, medium / low against high, mean / p99 %): A 1.56 / 18.7, 1.87 / 22.4 · A-away
+1.86 / 15.4, 2.14 / 18.3 · B 0.93 / 13.0, 0.99 / 13.6 · C 0.35 / 1.7, 0.38 / 1.8 (T17 on M3's field: A 3.83 / 47.2).
+
+**Metrics** (`metrics.json`, 1440×900): edgeWidth A high / medium / low 2.44 / 3.28 / 3.65 CSS px (A-ref 1.53; M3
+4.17); lattice A-high 0.0154 (A-ref 0.0198: not a gate); baseTop A 0.76 / 0.80 / 0.83, A-away 0.92 / **1.11 / 1.21**;
+C-high bandStreak 3.31, horizonCalm 1.75 (low 2.99); B sunRatio 10.9.
+
+**Review (strict photographer, 100% crops, masked shots and GT pairs; paths under `.shots/volumetric-lab/M4/`;
+"all tiers" unless noted).**
+
+| # | Item | A 1440 | A 375 | B 1440 | B 375 | C 1440 | C 375 | A-away 1440 | A-away 375 |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 1 | Sunlit tops, darker bases | PASS (baseTop 0.76–0.83) | PASS | PASS | PASS | – | – | PASS high (0.92); **FAIL** medium/low (1.11, 1.21) | PASS (`A-away-high-375x812`) |
+| 2 | Detailed edges, no smear | PASS outlines (edge 2.44 px); speckle in dark bodies (`A-high-1440x900`, x 1040–1840, y 60–620) | **FAIL**: hatched grain (high), smeared vertical bands (low) (`A-high/low-375x812`, x 150–770, y 780–1200) | **FAIL**: stair-stepped bright rims (`B-high-1440x900`, x 1040–1840, y 1080–1600) | **FAIL**: 4×4 blocks on rims, worst on low (`B-low-375x812`, x 250–870, y 1500–1920) | PASS (`crops/C-high-1440x900-g1`) | PASS | PASS lobes; salt speckle on lit faces (`crops/A-away-high-1440x900-g3`, `-g4`) | PASS |
+| 3 | Shrink to horizon, no banding | PASS (`A-high-1440x900-masked`) | PASS | PASS: ragged bases, no pill (`B-high-1440x900-masked`) | PASS | PASS: stretched texture, no repeated rows (`C-high-1440x900`, y 1100–1500) | PASS | PASS | PASS |
+| 4 | Warm undersides, silver lining | – | – | PASS (gold rims, `B-high-1440x900`) | PASS | – | – | – | – |
+| 5 | Sun hidden / bleeds through | PASS: disc clear, edge 4.5° (`A-high-1440x900`, x 1040–1840, y 60–620); e2e cloudAtSun=1 3/3 | PASS (`A-*-375x812`) | PASS: half covered, lit rim over the covered half; hard lower limb (`B-high-1440x900`) | PASS (`B-high-375x812`) | – | – | – | – |
+| 6 | Overcast deck, no tiling | – | – | – | – | PASS continuous, no tiling; **FAIL luminous**: dull mid-grey (luma ~0.35) | same | – | – |
+| 7 | Mobile equally real | – | **FAIL**: white blob, grey hatched interior | – | **FAIL**: blocks | – | PASS (dull as desktop) | – | PASS |
+
+| Explicit check | Verdict | Evidence |
+| --- | --- | --- |
+| No horizontal streaks on cloud sides | **PASS** (one caveat) | No lamination at 100% in `crops/A-away-high-1440x900-g3/g4` or A's flanks; one long straight dark shelf (an upper body's flat base) in A-away g3, y 330–370 |
+| Lobes in A's dark bodies | **FAIL** | Flat grey bellies in real time, the model alone and the GT (`rt/A-high.png`, `rt/A-ref.png`, `gt/A-2f0a7a82.png`, x 780–1200, y 20–420); the model alone adds a hard horizontal shadow band the GT lacks |
+| A's sun visible with a cloud edge nearby | **PASS** | Seed 168: sun T 1.000, nearest edge 4.48° (`A-high-1440x900`, x 1040–1840, y 60–620) |
+| B's shaded bodies blue-grey to violet-grey, not orange | **PASS** upper / **FAIL** low | Upper bodies slate blue-violet (`B-high-1440x900`, top half); low clouds inside the glow brown-orange through 20–40 km of haze (T16 g5) |
+| C luminous with no specks | **FAIL** (luminous) / PASS (specks) | No specks at 100% (`crops/C-high-1440x900-g1`, `crops/C-low-1440x900-g4`); the deck is mid-grey, not bright |
+| No stepped outlines | **FAIL** | B's rims at DPR 2 (`B-high-1440x900`); 4×4 blocks on mobile low (`B-low-375x812`); A's outlines on desktop high are clean (2×2) |
+| Tiers show the same clouds | **PASS** | `lab:tiers` above; `tiers/A-high.png` vs `A-low.png` |
+| No frame over 8 ms | **FAIL** | Every desktop cell, mobile low A (8.6) and B (13.5); only mobile low C passes |
+| Approximation error ≤ 3% / 10% | **FAIL** A, A-away; **PASS** C; B n/a | table above |
+| Model error against photos | **pending** | `refs.json` is `[]` |
+
+**e2e** (`pnpm build:e2e && E2E_PORT=3119 pnpm e2e:only tests/e2e/lab-cloud-at-sun.spec.ts tests/e2e/lab-smoke.spec.ts
+--repeat-each=3 --workers=1`): **9/9 PASS**.
+
+**Open (owner):** the budget (#299): high back to 4×4 or cheaper strips, desktop medium is over too; A-away's sunlit
+sides 3–4% dark against the GT (the short light march + BSM, #298); lobes in dark bellies (lighting, T15 #265); C's
+brightness (T16 kept CIE's physical limb; a brighter deck is an exposure/look call); stepped rims and mobile 4×4 blocks;
+B's ground truth (context loss, T15 Request 2); the model hash's coverage (#302); photos for the model error.
+<!-- /M4 -->

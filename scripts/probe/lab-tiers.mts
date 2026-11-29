@@ -1,21 +1,20 @@
 /**
  * Tier consistency (T17): do the tiers show the same clouds? For A, A-away, B and C, the high, medium and low tiers are
- * captured at 1440×900 DPR 1, frozen and with one seed; each frame is reduced to 8×8 box means of Rec.709 luma; and the
+ * captured at 1440×900 DPR 1, frozen and on each state's preset seed (or SEED for all); each frame is reduced to 8×8 box means of Rec.709 luma; and the
  * mean |ΔL| of medium and of low against high is reported (with the p99), over the sky above the horizon and over the
  * whole frame, in % of luma. The captures go to .shots/volumetric-lab/tiers/<state>-<tier>.png, the numbers to
  * .shots/volumetric-lab/tiers.json (and a copy keyed by the model's sources under tiers/, to compare runs).
  *
- * There is no gate yet. Why the tiers differ today (M3 #252): medium and low build their SHAPE noise at 64³ against
- * high's 128³, which draws another cumulus field. Once the field is rebuilt the numbers should fall; until a target is
- * set they are for comparing runs. The box means drop pixel-level noise (the tiers' scales, jitter and history), so
+ * There is no gate yet. Since T15 every tier builds the same noise (NOISE_SIZE), so what differs is the tier's scale,
+ * pattern, steps and shadow-map size; until a target is set the numbers are for comparing runs. The box means drop pixel-level noise (the tiers' scales, jitter and history), so
  * what is left is the field and its shading.
  *
  * Needs a dev or test build running: LAB_URL is required, and there is no default port.
- * Usage: LAB_URL=http://localhost:<port> pnpm lab:tiers [A A-away B C …]   SEED=<n>   (defaults: all four, seed 1)
+ * Usage: LAB_URL=http://localhost:<port> pnpm lab:tiers [A A-away B C …]   SEED=<n>   (defaults: all four, each on its preset's seed)
  */
 import fs from "node:fs";
 import type { Page } from "@playwright/test";
-import { LAB_DEFAULTS, QUALITY_TIERS, type QualityTier } from "../../src/components/sky/volumetric/types";
+import { QUALITY_TIERS, type QualityTier } from "../../src/components/sky/volumetric/types";
 import { serialiseLabState } from "../../src/lib/sky/volumetric/lab-state";
 import { boxReduce, decodePng, lumaPlane, meanAbsDiff, type AbsDiff, type Plane } from "./lab-image.mjs";
 import { LAB_PATH, modelHash, reviewState, REVIEW_IDS, type ReviewId } from "./lab-model.mjs";
@@ -33,12 +32,14 @@ const SETTLE_MS = 3000;
 const OUT_DIR = ".shots/volumetric-lab";
 const SHOTS_DIR = `${OUT_DIR}/tiers`;
 
-const seedArg = Number(process.env.SEED ?? LAB_DEFAULTS.seed);
-if (!Number.isInteger(seedArg)) {
-  console.error(`[lab] SEED="${process.env.SEED}" is not an integer.`);
+// M4 #297: without SEED each state keeps its preset's seed (A and A-away 168, B and C 1); one SEED for all used to
+// default to LAB_DEFAULTS' (A's) and would have drawn B and C on A's seed.
+const seedEnv = process.env.SEED;
+if (seedEnv !== undefined && !Number.isInteger(Number(seedEnv))) {
+  console.error(`[lab] SEED="${seedEnv}" is not an integer.`);
   process.exit(2);
 }
-const seed = Math.trunc(seedArg);
+const seedOf = (id: ReviewId): number => (seedEnv !== undefined ? Math.trunc(Number(seedEnv)) : reviewState(id).seed);
 
 const wanted = process.argv.slice(2);
 const unknown = wanted.filter((id) => !(REVIEW_IDS as readonly string[]).includes(id));
@@ -54,6 +55,7 @@ const pct = (d: AbsDiff) => ({ mean: round(d.mean * 100), p99: round(d.p99 * 100
 const topRows = (p: Plane, n: number): Plane => ({ width: p.width, height: n, data: p.data.subarray(0, n * p.width) });
 
 const capture = async (page: Page, id: ReviewId, tier: QualityTier, file: string): Promise<Plane> => {
+  const seed = seedOf(id);
   const query = serialiseLabState(reviewState(id, { tier, freeze: true, seed }));
   await page.goto(`${BASE}${LAB_PATH}?${query}`, { waitUntil: "load" });
   const v = await waitReady(page);
@@ -74,7 +76,7 @@ const started = Date.now();
 type Diff = { mean: number; p99: number; max: number; blocks: number };
 type Row = { state: ReviewId; seed: number; blocks: [number, number]; skyBlockRows: number; medium: { sky: Diff; frame: Diff }; low: { sky: Diff; frame: Diff } };
 
-console.log(`Tier consistency · ${BASE} · ${VIEWPORT.width}×${VIEWPORT.height} DPR ${VIEWPORT.dpr} · frozen · seed ${seed} · states ${states.join(" ")}`);
+console.log(`Tier consistency · ${BASE} · ${VIEWPORT.width}×${VIEWPORT.height} DPR ${VIEWPORT.dpr} · frozen · seeds ${states.map((id) => `${id} ${seedOf(id)}`).join(", ")}`);
 const browser = await openLabBrowser();
 const rows: Row[] = [];
 try {
@@ -93,7 +95,7 @@ try {
       sky: pct(meanAbsDiff(topRows(blocks[tier]!, skyRows), topRows(high, skyRows))),
       frame: pct(meanAbsDiff(blocks[tier]!, high)),
     });
-    rows.push({ state: id, seed, blocks: [high.width, high.height], skyBlockRows: skyRows, medium: against("medium"), low: against("low") });
+    rows.push({ state: id, seed: seedOf(id), blocks: [high.width, high.height], skyBlockRows: skyRows, medium: against("medium"), low: against("low") });
   }
   await page.close();
 } finally {
@@ -112,7 +114,7 @@ const report = {
   generatedAt: new Date().toISOString(),
   baseUrl: BASE,
   viewport: VIEWPORT,
-  seed,
+  seeds: Object.fromEntries(states.map((id) => [id, seedOf(id)])),
   freeze: true,
   block: BLOCK,
   luma: "Rec.709 luma of the sRGB bytes",
@@ -122,7 +124,7 @@ const report = {
     "Each tier's frame is reduced to whole 8×8 box means of luma; medium and low are compared with high, per block.",
     "sky: the block rows that lie whole above the horizon (horizonRow). frame: every block, the ground included.",
     "mean |ΔL| and p99 in % of luma (0..1). p99: the difference below which 99% of the blocks lie.",
-    "Today the tiers differ mostly because medium and low build SHAPE at 64³ and high at 128³ (M3 #252): another field.",
+    "Since T15 every tier builds the same SHAPE/DETAIL noise; the differences are the tiers' scale, pattern, steps and shadow map.",
   ].join("\n"),
   shots: SHOTS_DIR,
   states: rows,
@@ -133,6 +135,6 @@ fs.mkdirSync(`${OUT_DIR}/tiers`, { recursive: true });
 const file = `${OUT_DIR}/tiers.json`;
 const text = `${JSON.stringify(report, null, 2)}\n`;
 fs.writeFileSync(file, text);
-fs.writeFileSync(`${OUT_DIR}/tiers/${model.hash8}-seed${seed}.json`, text);
+fs.writeFileSync(`${OUT_DIR}/tiers/${model.hash8}-${seedEnv === undefined ? "presets" : `seed${seedEnv}`}.json`, text);
 console.log(`\n${rows.length} states in ${fmtDuration(Date.now() - started)}`);
 console.log(`${file} (a copy under tiers/, by the model's sources ${model.hash8})`);

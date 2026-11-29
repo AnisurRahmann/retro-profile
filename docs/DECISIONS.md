@@ -967,3 +967,58 @@ in the number range the conductor reserved for it (#276–#285).
      `vol-gt.test.ts` "debug rects" test runs ~4 s against vitest's 5 s timeout (timed out once under load); and the
      model hash (T17) keys on `reproject.glsl.ts`, which the ground truth doesn't use, so T18's uniform re-keys every
      ground truth. T18 also filtered the hash to GLSL_CONTRACT modules (T15's `debug-views.glsl.ts` broke T17's test).
+
+## Volumetric clouds lab: M4 merge and review of T15–T18 (2026-11-29)
+
+296. **Merge order: T17, T18, then T15's tip.** T18 is partial (no clean GPU numbers) but its code is complete and
+     green, and the scheduling and tier configurations this round documents are T18's, so it was merged rather than
+     T15 + T16 alone. T18 carried T16 whole (`2abae0a`) and only T15's first, partial commit (`d3d0576`), so
+     `vol/T15-noise-scale` was merged after it for `ec5d4d5` (the GT's footprint-scaled, jittered fine step: GT-only
+     code in `march.glsl.ts`, `gt.ts` and `types.ts`) and `60e9beb` (T15's hand-off and #256–#265). Conflicts were in
+     `DECISIONS.md` and `TASKS.md` only, resolved in task order. Gates green after each merge (606, 624, 624 tests).
+     Review fixes: T18 committed its dev server's `.next-t18` lines in `tsconfig.json` (outside its files; reverted);
+     T15's "debug rects" unit test made 1.3 M `expect` calls (~4 s against a 5 s timeout) and now asserts once
+     (1.4 s). #285 is unused (T17 stopped at #284, T18 started at #286).
+297. **A's seed is 168.** `pnpm lab:seeds A` on the merged field: 2 of 200 seeds qualify (sun T ≥ 0.9, edge 3–6°,
+     covered 0.30–0.46): 168 (edge 4.52°, 0.424 covered) and 21 (4.32°, 0.421). Re-read at 1440×900 (T17's warning
+     about 720×450): 168 at 4.48°, 0.427, sun T 1.000. Seed 1 now covers A's sun (T 0.41 at 1440×900). The edge binds:
+     186 of 200 fail it (median nearest edge 0.93°). `LAB_PRESETS.A.seed` and `LAB_DEFAULTS.seed` are 168 (the
+     defaults are A: `vol-lab-state` tests), B and C pin `seed: 1`, so B, C and their e2e are unchanged. `lab:shots`
+     and `lab:gpu` build their URLs from `LAB_PRESETS`, so the seed is in every A and A-away URL (`lab:shots` throws
+     if it isn't). Bug found and fixed: `lab:tiers` drew every state on one seed (`SEED`, default `LAB_DEFAULTS`'),
+     which would have put B and C on A's seed; it now uses each state's preset seed unless `SEED` is given.
+298. **Approximation error (M4, real time against `lab:gt`, 1440×900 DPR 1, frozen, single output, 4×4 box, Rec.709
+     luma; per crop g0–g5 + band; targets mean ≤ 3%, p99 ≤ 10%).** C passes on every tier (mean ≤ 0.90%, p99 ≤
+     3.3%). A fails p99 on every tier (high 6/7, avg 19.9%) and its mean on medium (g2, g3) and low (5/7); A-away
+     fails both on every tier (high mean > 3% on g0, g3, g5 and the band). **Most of it is the model, not the
+     pipeline:** the model alone (scale 1, no reprojection, accum 64) against the GT reads A mean 1.44% avg with p99
+     5.5–27.3% (6/7 over), and A-away 2.74% avg with g0 4.49% — its sunlit sides are **3–4% darker in luma than the
+     GT** (g0 0.520 vs 0.557), i.e. the 3-step + shadow-map light underestimates what the brute-force light march
+     gives on sun-facing flanks. The pipeline (high against the model) adds 0.2–1.75% mean and 4–20% p99. The model
+     alone also has a hard horizontal shadow band through A's upper body that the GT doesn't (`M4/rt/A-ref.png`,
+     y 150–200). Data: `.shots/volumetric-lab/M4/gtcmp.txt`.
+299. **The budget is missed (M4 `lab:gpu`, `M4/gpu.json`).** Desktop high A / B / C 7.78 / 9.80 / 5.32 ms (sum +
+     comp), desktop medium (auto's default) 5.59 / 7.02 / 3.93, mobile low 3.47 / 4.47 / 2.01; every desktop cell has
+     frames over 8 ms (A high 102 of 290, max 24 ms); only mobile low C meets the whole budget. Attribution
+     (back-to-back, same cell, desktop high): the 2×2 pattern costs +1.3–2 ms against 4×4; T18's tiled schedule
+     +0.3–0.8 ms mean against `sched=t14`, while lowering C's p99 from 14–15 to 8–10 ms but not the max. A-high 4×4 on
+     T14's schedule reads ~5.0 ms, matching T15's 4.84 + comp: the GPU was not badly shared (Dia at 30–47% CPU in the
+     background). Not tuned in M4: the task is review. Levers, in order: high back to 4×4 (or 2×2 at a lower scale);
+     cheaper march strips (A's over-8 frames are ordinary march/resolve frames, a third of them); T18's
+     schedule only where it cuts the max (C), else `t14`; T15's coverage gate's extra SHAPE read.
+300. **Tiers show the same clouds** (`lab:tiers`, preset seeds, 8×8 box means, sky above the horizon, medium / low
+     against high, mean / p99 %): A 1.56 / 18.7 and 1.87 / 22.4; A-away 1.86 / 15.4 and 2.14 / 18.3; B 0.93 / 13.0
+     and 0.99 / 13.6; C 0.35 / 1.7 and 0.38 / 1.8 (T17 on M3's field: A 3.83 / 47.2). T15's one noise size did it.
+     No gate is set; the p99s are outlines (scale and pattern), not other clouds.
+301. **M4 verdict: the lab is not signed off.** PASS: B's shaded bodies blue-grey to violet (upper clouds), A's sun
+     visible with a cloud edge nearby (seed 168), C has no specks, tiers agree, no horizontal lamination on cloud
+     sides, no "pill" cloud on B's masked horizon, e2e 9/9. FAIL: the budget (#299), A and A-away's approximation
+     error (#298), lobes in A's dark bodies (flat grey bellies, in the GT too), stair-stepped bright rims on B (desktop
+     high), hatched grain in mobile high's bodies and smeared vertical bands on mobile low, speckle in lit cloud (A-away, A high), mobile reads as white blobs with hatched grey interiors, C dull
+     mid-grey rather than luminous, A-away's medium and low tiers with bases brighter than tops (baseTop 1.11 /
+     1.21). Model error is pending: `refs.json` is empty. Details and shot paths: `TASKS.md` M4.
+302. **Still open from T17:** the model hash covers the GLSL contract modules and `noise-gpu.ts` only. `sky-sh.ts`
+     (T16's CPU sky light, which the GT uses), `weather-map.ts`, `noise/*.ts`, `scene.ts`, `gt.ts` and the
+     `types.ts` constants change a ground truth without re-keying it. Not changed in M4 (it would re-key the GTs just
+     rendered); extend `modelSourcePaths` in the next round, and delete `gt/` after any change to those files until
+     then.
