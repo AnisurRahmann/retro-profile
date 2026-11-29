@@ -864,3 +864,54 @@ in the number range the conductor reserved for it (#276–#285).
      session was still live, so its uncommitted work in `../rp-T15` (handoff, DECISIONS #256–#265, a `gt.ts` change,
      `tsconfig.json`) stays out: merge `vol/T15-noise-scale` again once it lands. Both merges were textually clean;
      T15's `NOISE_SIZE` and T16's `uSkySH0..8` are independent and kept as written. T18's perf work is not started.
+287. **Per-pass GPU timing is opt-in and debug-only** (`&passes=1`; `SEGMENTS` behind renderer.ts's own `DEBUG`
+     constant, #120). `PassContext.mark(label)` ends the frame's running timer query and starts one for the pass
+     (queries can't nest); the background canvas reports its draws by frame (`BackgroundLayer.drain`). `__vol` gets
+     `passTimes` (per pass), `frameStats` (both canvases per frame: mean, p99, max, frames over 8 ms) and `spikes`
+     (the 12 slowest frames, by pass). **Split queries do not add up on ANGLE/Metal:** A high read 5.37 ms with one
+     query a frame and 9.54 ms split, so per-pass values show where time goes, never the budget; `frameStats`
+     without `passes=1` (one query a frame + the background canvas) is the budget's per-frame number.
+288. **What lands in M3's 14–18 ms frames: shadow-map cascades, then the background refresh.** T14's schedule,
+     desktop high, one query a frame: a whole-cascade frame costs A 10–24 ms, B 23–37 ms (the far cascade dearest
+     per draw); a background frame 11–21 ms over both canvases; march + resolve strip frames 3–6 ms. (Measured with
+     the GPU shared with a browser tab; T14 read the same order at 1.4× less.)
+289. **The schedule (T18):** a stale cascade is drawn in `TIERS[tier].bsmTiles` row tiles, one a frame, into a scratch
+     target with its first frame's light, field offset and clock, and blitted into the atlas only between two marches;
+     a tile may share a frame with march/resolve strips. A background refresh (layered) is drawn in `bgStrips` row
+     strips into back buffers on both canvases with one clock and swapped in one frame. A frame never draws a
+     background strip and a shadow-map tile; when both want one they take turns. Refresh triggers unchanged (T12:
+     0.5 texel, 0.1°); the single output keeps T14's whole refresh on a frame of its own. `sched=t14`, `bsmtiles`,
+     `bgstrips`, `bsmsize`, `sharp` are TEMP lab overrides for the comparison (with T14's, #247). **Conflict, for the
+     owner:** at T12's triggers the shadow map's total work on high is ~1.2–1.8 ms per frame (A–B, wind 15), so a
+     ≤ ~1 ms-per-frame cap means cascades lag their trigger instead of meeting it; at 16 tiles, sharing frames with
+     the background strips, a cascade lands 16–32 frames (0.3–0.5 s) after its trigger.
+290. **Outline comparison (A, 1440×900; reference = the scale-1 mean, `scale=1&reproject=0&accum=64`, because T15's
+     ground truths are not on its branch).** None of (a) 4×4@0.5, (b) 2×2@tier scale, (c) 4×4 + sharpness 8–24 and a
+     wider variance clip passes every criterion on any tier: **p99 ≤ 10% fails everywhere** (best 15.9%), and **the
+     lattice ≤ 0.0070 is unreachable on T15's field: the reference itself reads 0.0082 (0.5 grid) to 0.0178 (0.25)**.
+     Read against the reference on the same grid, the sharper configurations (a, b) add ~25% lattice and are the only
+     ones with every crop's mean |ΔL| ≤ 3%; the softer (base, c) add none and miss ΔL. Sharpness alone moves little
+     (edge 3.67 → 3.49, ΔL unchanged). M4: restate the lattice gate relative to a reference.
+291. **Tier configurations, chosen on quality with T14's costs** (the owner chose not to wait for a quiet GPU):
+     high **2×2 @ 0.35** (edge 2.83 vs ref 2.10, ΔL 1.35 / worst 2.37%; T14 ~5.4 ms + 0.5 for the spread, about (a)'s
+     5.9 with better ΔL and edges); medium **4×4 @ 0.3** unchanged (the only desktop configuration T14 measured under
+     4.0 ms; its worst crop misses ΔL, 4.46%); low **4×4 @ 0.25** unchanged. Low at 0.35 is better (worst crop 5.38 →
+     3.83%, lattice 1.05× ref; T14 2.60 ms mobile) but moves e2e `lab-cloud-at-sun` "B: cloudAtSun=edge" (run at
+     tier low) past its bound, edge centre 0.652 against < 0.651, 3/3: the forced edge (sun-cell.ts, T8/T15) is tuned
+     to 0.25's reconstruction. Retune the edge (T15's file) or the band (an assertion change), then take 0.35. 2×2 @
+     0.25 spread would be ~3.06 ms. All three: unverified by a T18 `lab:gpu`.
+292. **High keeps a 512 shadow map.** 256 would cut its work ~8× (4× per draw, half the triggers), but costs B mean
+     |ΔL| 0.82 → 1.43% and its worst crop 2.27 → 4.22%.
+293. **Auto starts desktop on medium** (`resolveTier`): T14's best desktop-high configuration was 4.62 ms mean
+     against the 4.0 budget, and T18's schedule moves work between frames without removing it. High is an explicit
+     choice. Coarse pointers stay on medium (mobile medium was ~3.2 ms with the compositor in T14: over 3, for M4).
+294. **GPU_TARGETS is the owner's budget** (desktop mean 4 / p99 6 / max 8 ms, mobile mean 3 / max 8, + compositor);
+     `lab:gpu` prints both-canvas `f.p99` / `f.max` and names the limits missed (`OVER mean|p99|max`), and judges
+     desktop medium by the desktop budget.
+295. **T18's GPU numbers are pending.** The GPU was shared all session (T15's ground-truth renders until 09:08, then
+     a browser tab at 60–130% CPU): every timer segment read 6–8 ms whatever it drew, so per-tile and per-strip costs,
+     the budget verdict and the 8 ms cap are unverified; the owner chose to finish without them. Rerun on a quiet GPU:
+     `LAB_URL=… pnpm lab:gpu` and `.scratch/t18/passes.mts` (T18 vs `sched=t14`). Also for M4: T15's
+     `vol-gt.test.ts` "debug rects" test runs ~4 s against vitest's 5 s timeout (timed out once under load); and the
+     model hash (T17) keys on `reproject.glsl.ts`, which the ground truth doesn't use, so T18's uniform re-keys every
+     ground truth. T18 also filtered the hash to GLSL_CONTRACT modules (T15's `debug-views.glsl.ts` broke T17's test).

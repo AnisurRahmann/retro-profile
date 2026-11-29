@@ -37,10 +37,10 @@ export type TierConstants = {
 };
 
 export const TIERS: Record<QualityTier, TierConstants> = {
-  // T18 (#290–#292): high 2×2 (outlines), low 4×4 at 0.35 (ΔL), medium as T14 (the desktop budget's tier).
+  // T18 (#290–#292): high 2×2 (outlines); medium and low as T14 (low 0.35 moves the cloudAtSun edge test, #291).
   high: { steps: 192, lightSteps: 3, bsmSize: 512, scale: 0.35, pattern: 2, marchHz: 15, bsmTiles: 16, bgStrips: 8 },
   medium: { steps: 128, lightSteps: 3, bsmSize: 256, scale: 0.3, pattern: 4, marchHz: 15, bsmTiles: 4, bgStrips: 8 },
-  low: { steps: 96, lightSteps: 3, bsmSize: 256, scale: 0.35, pattern: 4, marchHz: 15, bsmTiles: 4, bgStrips: 4 },
+  low: { steps: 96, lightSteps: 3, bsmSize: 256, scale: 0.25, pattern: 4, marchHz: 15, bsmTiles: 4, bgStrips: 4 },
 };
 
 /**

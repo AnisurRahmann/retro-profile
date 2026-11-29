@@ -989,14 +989,16 @@ sits outside the ownership list. `lab-state.ts` is untouched: `LabState.seed` wa
 <!-- T18 -->
 ## T18: frame-time spikes, outline quality, budget (`vol/T18-perf`, hand-off `handoffs/T18.md`)
 
+**Status: partial.** Code in, gates green; no T18 GPU numbers: the GPU was shared all session and the owner chose to
+finish without them (#295).
+
 | # | Task | Status | Evidence |
 | --- | --- | --- | --- |
-| 0 | Precondition: T15 and T16 done | **FAIL** | T15: no handoff on branch, commit "partial"; T16: "partial". Owner: merge what's committed (#286) |
-| 0b | Merge T15 + T16 | **DONE** | `23bb2a3`, `17a6dbc`, both clean; gates green, e2e lab-smoke + lab-cloud-at-sun 3/3 |
-| 1 | Per-pass timer queries | NOT STARTED | |
-| 2 | BSM tiling, background scheduling | NOT STARTED | |
-| 3 | Outline comparison (a)/(b)/(c) per tier | NOT STARTED (blocked on T15's GTs) | |
-| 4 | Decision table, per-tier config, desktop default | NOT STARTED | |
-| 5 | Shots, `lab:gpu`, `lab:tiers` | NOT STARTED | |
-| 6 | Gates, docs | **DONE** for the merge | `handoffs/T18.md` |
+| 0 | Precondition: T15, T16 done | **FAIL** → merged as committed (#286) | T15 no handoff on branch; T16 partial. T17 merged for `lab:tiers` |
+| 1 | Per-pass timer queries (debug) | **DONE** | `&passes=1`, `__vol.passTimes` / `frameStats` / `spikes` (#287). Spike frames = whole cascades (A 10–24, B 23–37 ms) and background refreshes (11–21 ms) (#288) |
+| 2 | BSM tiles, background off BSM/march frames | **DONE, unmeasured** | tiled cascades + scratch + commit between marches; background in strips on both canvases, swapped together; turns (#289). ≤ 1 ms BSM/frame conflicts with T12's triggers (#289) |
+| 3 | Outlines (a)/(b)/(c) per tier | **DONE, nothing passes** | vs the scale-1 mean (no T15 GT on branch); lattice ≤ 0.0070 unreachable on T15's field (ref 0.0082–0.0178), p99 ≤ 10% fails everywhere (#290) |
+| 4 | Decision table, per-tier config, desktop default | **PARTIAL** | table with T14's costs; high 2×2 @ 0.35, medium 4×4 @ 0.3, low 4×4 @ 0.25 (0.35 recommended, blocked by e2e B edge); auto → medium (#291–#293) |
+| 5 | Shots, `lab:gpu`, `lab:tiers` | **PARTIAL** | `.shots/volumetric-lab/T18/` (lab:shots), `tiers.json` (lab:tiers: A 1.5/1.3%, M3 ~4.8%); `lab:gpu` not run (#295) |
+| 6 | Gates, e2e, docs | **DONE** | typecheck, lint, test (624), build, check:bundle; e2e lab-smoke + lab-cloud-at-sun E2E_RESULT; DECISIONS #286–#295 |
 <!-- /T18 -->
