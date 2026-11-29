@@ -24,17 +24,19 @@ export type TierConstants = {
    */
   pattern: 2 | 4;
   marchHz: number;
-  /** SHAPE noise edge length (texels). */
-  shapeSize: 64 | 128;
-  /** DETAIL noise edge length (texels). */
-  detailSize: 32;
 };
 
 export const TIERS: Record<QualityTier, TierConstants> = {
-  high: { steps: 192, lightSteps: 3, bsmSize: 512, scale: 0.35, pattern: 4, marchHz: 15, shapeSize: 128, detailSize: 32 },
-  medium: { steps: 128, lightSteps: 3, bsmSize: 256, scale: 0.3, pattern: 4, marchHz: 15, shapeSize: 64, detailSize: 32 },
-  low: { steps: 96, lightSteps: 3, bsmSize: 256, scale: 0.25, pattern: 4, marchHz: 15, shapeSize: 64, detailSize: 32 },
+  high: { steps: 192, lightSteps: 3, bsmSize: 512, scale: 0.35, pattern: 4, marchHz: 15 },
+  medium: { steps: 128, lightSteps: 3, bsmSize: 256, scale: 0.3, pattern: 4, marchHz: 15 },
+  low: { steps: 96, lightSteps: 3, bsmSize: 256, scale: 0.25, pattern: 4, marchHz: 15 },
 };
+
+/**
+ * T15: SHAPE and DETAIL edge lengths (texels), the same on every tier, so every tier draws the one cloud field the
+ * ground truth defines (M3 #252: medium and low's 64³ SHAPE drew other clouds).
+ */
+export const NOISE_SIZE = { shape: 128, detail: 32 } as const;
 
 /** Frame-time targets (ms of GPU per frame) the lab must meet (T7 measures them with pnpm lab:gpu). */
 export const GPU_TARGETS = {
@@ -68,7 +70,7 @@ export const MIN_TRANSMITTANCE = 0.01;
 // ─── Noise (T1) ───────────────────────────────────────────────────────────────────────────────────────────────────
 
 /**
- * GPU-generated, tileable noise. SHAPE: shapeSize³ RGBA8, R Perlin-Worley, GBA inverted Worley fbm at 3 rising
+ * GPU-generated, tileable noise. SHAPE: NOISE_SIZE.shape³ (128³ on every tier, T15) RGBA8, R Perlin-Worley, GBA inverted Worley fbm at 3 rising
  * frequencies. DETAIL: 32³ RGB8 (or RGBA8), inverted Worley fbm at 3 frequencies. BLUE: 64×64 R8 blue noise.
  * All REPEAT; BLUE NEAREST. SHAPE and DETAIL carry full mip chains (periodic 2×2×2 box means) and MIN_FILTER is
  * LINEAR_MIPMAP_LINEAR (T10), so density reads them with textureLod at its own footprint LOD.
@@ -585,7 +587,8 @@ export type VolDebug = {
   /** T12: Beer-shadow-map draws per cascade since the pipeline started, and the seconds it has run. */
   bsm?: { draws: number[]; seconds: number };
   /** T12, gt=1: completed sweeps, the last sweep's wall time (ms), frames per sweep and tiles per frame. */
-  gt?: { sweeps: number; sweepMs: number; frames: number; tilesPerFrame: number; tile: number; progress?: number };
+  /** T15: draws so far, the last draw's and the slowest draw's GPU ms (gt.ts times every draw). */
+  gt?: { sweeps: number; sweepMs: number; frames: number; tilesPerFrame: number; tile: number; progress?: number; draws?: number; drawMs?: number; maxDrawMs?: number };
   /**
    * T14: GPU ms per frame by what the frame drew besides its composite (the pipeline's tag: "march", "march+bsm",
    * "bsm", "bg", "reset", "" …) over the last 600 measured frames: frames, mean, max. Shares and the 8 ms cap.

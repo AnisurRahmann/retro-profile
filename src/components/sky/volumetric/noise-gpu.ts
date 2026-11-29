@@ -2,8 +2,9 @@
  * Noise textures on the GPU (owner T1): SHAPE, DETAIL and BLUE as typed in types.ts (NoiseTextures).
  *
  * One fragment shader per texture (noise/glsl.ts, written out from the recipes) renders every z slice of SHAPE and
- * DETAIL into its 3D texture, through a framebuffer, once per session. A tier change asks for the other SHAPE size;
- * calls that overlap on one context (dev's StrictMode starts the renderer twice) share one run. BLUE is void-and-cluster
+ * DETAIL into its 3D texture, through a framebuffer, once per session. T15: one size on every tier (NOISE_SIZE, SHAPE
+ * 128³, DETAIL 32³), so a context keeps one set whatever the tier, and a tier change reuses it; calls that overlap on
+ * one context (dev's StrictMode starts the renderer twice) share one run. BLUE is void-and-cluster
  * blue noise made on the CPU once (noise/blue.ts).
  *
  * genMs is wall time until the textures are complete, shaders included, and it is logged (BRIEF: under 150 ms).
@@ -30,13 +31,7 @@ import {
   type SliceLayout,
 } from "@/lib/sky/volumetric/noise";
 import { registerDebugView } from "./debug-views";
-import {
-  TIERS,
-  type CreateNoiseTextures,
-  type DebugView,
-  type QualityTier,
-  type Vec3,
-} from "./types";
+import { NOISE_SIZE, type CreateNoiseTextures, type DebugView, type Vec3 } from "./types";
 
 /** BRIEF: generating the textures must take under this. */
 const GENERATION_BUDGET_MS = 150;
@@ -49,11 +44,11 @@ type Noise = {
   shapeSize: 64 | 128;
   genMs: number;
 };
-/** A tier's noise on one context: the run in progress or done, and how many handles still own it. */
+/** A context's noise: the run in progress or done, and how many handles still own it. */
 type Entry = { run: Promise<Noise>; refs: number };
 
-/** Per context, per tier. A WeakMap, so a context that goes away takes its textures' bookkeeping with it. */
-const cache = new WeakMap<WebGL2RenderingContext, Map<QualityTier, Entry>>();
+/** Per context. A WeakMap, so a context that goes away takes its textures' bookkeeping with it. */
+const cache = new WeakMap<WebGL2RenderingContext, Entry>();
 /** The generation programs by source, linked once per context. */
 const programs = new WeakMap<WebGL2RenderingContext, Map<string, WebGLProgram>>();
 
@@ -210,9 +205,9 @@ function blueTexture(gl: WebGL2RenderingContext, pixels: Uint8Array): WebGLTextu
   return tex;
 }
 
-/** Builds and times the three textures of `tier`. */
-function generate(gl: WebGL2RenderingContext, tier: QualityTier): Noise {
-  const { shapeSize, detailSize } = TIERS[tier];
+/** Builds and times the three textures. */
+function generate(gl: WebGL2RenderingContext): Noise {
+  const { shape: shapeSize, detail: detailSize } = NOISE_SIZE;
   const t0 = performance.now();
   const shapeSource = `shape${shapeSize}`;
   const detailSource = "detail";
@@ -249,7 +244,7 @@ function generate(gl: WebGL2RenderingContext, tier: QualityTier): Noise {
   const genMs = performance.now() - t0;
   const ms = (n: number): string => `${n.toFixed(1)} ms`;
   console.info(
-    `[vol] noise ${tier}: SHAPE ${shapeSize}³ ${ms(shapeMs)}, DETAIL ${ms(detailMs)}, BLUE ${ms(blueMs)}, shaders ${ms(linkMs)} → ${ms(genMs)} (budget ${GENERATION_BUDGET_MS} ms)`,
+    `[vol] noise: SHAPE ${shapeSize}³ ${ms(shapeMs)}, DETAIL ${ms(detailMs)}, BLUE ${ms(blueMs)}, shaders ${ms(linkMs)} → ${ms(genMs)} (budget ${GENERATION_BUDGET_MS} ms)`,
   );
   if (genMs >= GENERATION_BUDGET_MS)
     console.warn(`[vol] noise took ${ms(genMs)}: over the ${GENERATION_BUDGET_MS} ms budget`);
@@ -270,21 +265,18 @@ function later(work: () => Noise, fail: () => void): Promise<Noise> {
   );
 }
 
-export const createNoiseTextures: CreateNoiseTextures = async (gl, tier) => {
+export const createNoiseTextures: CreateNoiseTextures = async (gl) => {
   registerDebugView("noise", noiseView);
-  let tiers = cache.get(gl);
-  if (!tiers) cache.set(gl, (tiers = new Map()));
-  let entry = tiers.get(tier);
+  let entry = cache.get(gl);
   if (!entry) {
-    const own = tiers;
     entry = {
       refs: 0,
       run: later(
-        () => generate(gl, tier),
-        () => own.delete(tier),
+        () => generate(gl),
+        () => cache.delete(gl),
       ),
     };
-    tiers.set(tier, entry);
+    cache.set(gl, entry);
   }
   const shared = entry;
   shared.refs++;
@@ -297,7 +289,7 @@ export const createNoiseTextures: CreateNoiseTextures = async (gl, tier) => {
       live = false;
       // Another handle may still own this run (a second renderer on the same context).
       if (--shared.refs > 0) return;
-      if (tiers!.get(tier) === shared) tiers!.delete(tier);
+      if (cache.get(gl) === shared) cache.delete(gl);
       [noise.shape, noise.detail, noise.blue].forEach((t) => gl.deleteTexture(t));
     },
   };
