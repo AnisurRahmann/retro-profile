@@ -15,8 +15,8 @@ function run(g: ReturnType<typeof createTierGovernor>, ms: (t: number) => number
 }
 
 describe("resolveTier", () => {
-  it("auto starts high on a fine pointer and medium on a coarse one", () => {
-    expect(resolveTier("auto", { coarsePointer: false })).toBe("high");
+  it("auto starts medium on either pointer (T18: desktop high is over the budget)", () => {
+    expect(resolveTier("auto", { coarsePointer: false })).toBe("medium");
     expect(resolveTier("auto", { coarsePointer: true })).toBe("medium");
   });
   it("an explicit tier wins", () => {
