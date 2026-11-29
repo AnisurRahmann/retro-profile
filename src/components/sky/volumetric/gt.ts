@@ -168,9 +168,11 @@ export function createGtPipeline(gl: WebGL2RenderingContext): CloudPipeline & { 
     img = { tex, fbo, w, h };
     work = null;
   };
+  // The rect in flight (GL pixels, bottom-left origin): which region a lost context died in.
+  let rect: [number, number, number, number] | null = null;
   const publish = (progress?: number) => {
     if (typeof window === "undefined" || !window.__vol) return;
-    window.__vol.gt = { ...stats, tile, draws, drawMs: lastMs, maxDrawMs: maxMs, ...(progress === undefined ? {} : { progress }) };
+    window.__vol.gt = { ...stats, tile, draws, drawMs: lastMs, maxDrawMs: maxMs, ...(rect ? { rect } : {}), ...(progress === undefined ? {} : { progress }) };
   };
 
   /** The finished draw's GPU ms, or null while it is still running. */
@@ -182,8 +184,10 @@ export function createGtPipeline(gl: WebGL2RenderingContext): CloudPipeline & { 
       const ns = gl.getQueryParameter(f.q, gl.QUERY_RESULT) as number;
       gl.deleteQuery(f.q);
       gl.deleteSync(f.fence);
-      // A disjoint result (the GPU clock changed) is unusable: the wall time since the submit stands in.
-      return disjoint ? now - f.at : ns / 1e6;
+      // A disjoint result (the GPU clock changed) is unusable, and so is a nonsense one (seen as ~6e12 ms just
+      // before a context loss): the wall time since the submit stands in.
+      const ms = ns / 1e6;
+      return disjoint || !Number.isFinite(ms) || ms < 0 || ms > 60_000 ? now - f.at : ms;
     }
     // No timer: the wall time from the submit to its fence (one frame's resolution).
     const status = gl.clientWaitSync(f.fence, 0, 0);
@@ -241,6 +245,7 @@ export function createGtPipeline(gl: WebGL2RenderingContext): CloudPipeline & { 
         gl.uniform1i(gl.getUniformLocation(p, "uBsmMap"), GT_BSM_UNIT);
         gl.enable(gl.SCISSOR_TEST);
         gl.scissor(r.x, r.y, r.w, r.h);
+        rect = [r.x, r.y, r.w, r.h];
         const q = timer ? gl.createQuery() : null;
         if (q) gl.beginQuery(timer!.TIME_ELAPSED_EXT, q);
         ctx.fullscreen();

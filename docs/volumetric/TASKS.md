@@ -903,6 +903,35 @@ covered; photos for the model error; B's ground truth (a resumable GT, T12 R0). 
 flat backlit fills, the 4×4 staircase on outlines, shadow-map/background frames over 8 ms.
 <!-- /M3 -->
 
+<!-- T15 -->
+### T15: noise precision, takram scales, one noise size, GT tiling
+
+**Status:** partial: B's GT doesn't render; bodyStd and mobile-low GPU missed (`handoffs/T15.md`). Branch `vol/T15-noise-scale` from `feat/weather-v6` (`a6158a0`). DECISIONS #256–#265.
+
+- **The streaks were the GT's march, not the field** (#256). RGBA16F noise and manual trilinear filtering leave T15's
+  body-band anisotropy unchanged (A g3/g5 1.41/1.14). A stratified GT march fixes it on M3's field (1.30/1.07) and on
+  T15's (1.07/1.22; the jittered real-time reference reads 1.06/1.50). Textures stay RGBA8. Debug views `xsection`
+  and `zenith` are kept.
+- **takram's scales**: SHAPE 3.33 km, DETAIL 0.167 km. The stratus deck keeps its 10 km tile, so C is unchanged. A
+  6.1 km coverage gate breaks up the 3.3 km repeat, and cov=0.38 reads 0.388 covered at the zenith (M3 0.20).
+- **One noise size**: SHAPE 128³ + DETAIL 32³ on every tier (≈ 9.74 MB). Generation under mobile emulation (4× CPU)
+  takes 72–74 ms warm and 108 ms cold (budget 150 ms).
+- **GT tiling** (`gt.ts`): adaptive tiles from 128², halved over 50 ms, one draw per frame, each draw timed. B's
+  horizon rays outlasted the GPU's timeout on any tile size (the slowest ray sets the draw time), so the GT's fine
+  step is now ≥ half a pixel's footprint, jittered per step. DPR 1 GTs: A ≈ 520 s, A-away ≈ 390 s, C ≈ 110 s (T12's A:
+  1 h 43 min). **B's GT still loses the context** around its 3.4° sun (#262); lit and sun-march caps and a ≤ 50% duty
+  didn't help.
+- **cloudAtSun**: altKm 1.9, edgeShift 0.4. e2e lab-cloud-at-sun and lab-smoke pass 9/9.
+- **GPU** (`lab:gpu`, layered, mean + compositor):
+  - Desktop high A / B / C: 5.64 / 6.07 / 3.91 ms (M3 4.78 / 4.97 / 4.04).
+  - Mobile low: 3.08 / 3.30 / 1.84 ms (M3 2.84 / 2.65 / 1.74), so A and B are over 3.
+  - Medium and low against A's GT: 2.6–5.2% mean, 20–35% p99 (M3 4.8% and ~48%, when they drew another field).
+- **Missed:** bodyStd ≥ 1.5× M3's GT (frame 1.00×, crops 1.1–1.4×). The dark bodies' contrast is the lighting's (T16).
+
+**Next:** M4 merges T15 with T16 (lighting) and T18 (targets.ts: the GT section moved to gt.ts). Re-read flank p99s
+against T15's GTs (T12's carry the march artefact). RG8 SHAPE as a follow-up (~4.8 MB).
+<!-- /T15 -->
+
 <!-- T16 -->
 ## T16: directional sky light, CIE overcast, fireflies (`vol/T16-sky-light`, hand-off `handoffs/T16.md`)
 

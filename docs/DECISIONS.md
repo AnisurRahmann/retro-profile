@@ -724,6 +724,58 @@ in the number range the conductor reserved for it (#230–#239).
      lattice before the history settles, C's horizon rows, B's flat "pill" cloud and opaque disc crossing, and mobile
      high's edge staircase. Model error is pending: there are no photos. Details: `TASKS.md` M3.
 
+## Volumetric clouds lab: T15 noise precision, takram scales, one noise size, GT tiling (2026-11-29)
+
+256. **The streaks M3 found are the ground truth's own march, not the cloud field.** In thin cloud the GT's primary
+     step grew to 100 m (τ-scaled) behind only 10 m of start jitter, so its first sample inside a dense body landed at
+     a near-fixed lattice phase: contour lines on lit flanks, in the GT only. RGBA16F noise and manual trilinear
+     filtering move T15's body-band anisotropy metric by ≤ 0.01 (A g3/g5 1.41/1.14 → 1.42/1.14 and 1.41/1.14); the GT
+     march fix moves it to 1.30/1.07 on M3's field and 1.07/1.22 on T15's, where the jittered real-time reference reads
+     1.06/1.50. Fix, under `VOL_GT` only: the coarse step is stratified with a golden-ratio sequence per step, and the
+     fine step stays 10 m (`MARCH_GT_TAU` removed, `MARCH_GT_ITER` 8000). Zero runtime cost, textures stay RGBA8.
+     T12's GTs carry the artefact; read earlier flank p99s against T15's GTs (`handoffs/T15.md`).
+257. **Two debug views stay**, debug builds only (`DEBUG` constant, #120): `?debug=xsection` (density, vertical
+     derivative or camera footprint on a vertical plane; `xsd xsaz xsm xsalt xsmode`) and `?debug=zenith` (vertical
+     transmittance seen from below, `zk`). Their GLSL lives in `debug-views.glsl.ts` (the copy scan skips `*.glsl.ts`).
+     The 16F and manual-trilinear switches, and every diagnostic switch in density.glsl.ts, are removed.
+258. **takram's noise scales**: SHAPE tile 3.333 km (0.0003/m), DETAIL 0.1667 km (0.006/m). The stratus deck keeps its
+     own 10 km SHAPE read (`DENSITY_STRATUS_BIG_KM`, rotated 3.2 km cells, far fade) through `mix(deck, cumulus,
+     smoothstep(0, 0.5, type))`, so C does not change.
+259. **A 6.1 km coverage gate breaks the 3.3 km tile's repeat.** At takram's scale the SHAPE tile repeats as a regular
+     lattice seen from below. `densityMacro` reads SHAPE's low octaves at 6.1 km, rotated 30°; `densityLocal` multiplies
+     the weather map's coverage by `smoothstep(0.3, 0.55, macro) × 2`, weighted by the cumulus type (0.1–0.5) and faded
+     out above R 0.8–0.95 so a forced cell (cloudAtSun=1, R ≥ 0.95) stays solid. `DENSITY_COVERAGE` stays 0.4. cov=0.38
+     reads 0.388 covered at the zenith (band 0.30–0.46; M3 0.20). Raising the coverage instead (0.45 → 0.40 covered)
+     leaks the lattice into the clear lanes. Sparing pixels with A = 0.5 was rejected: seams along the map's contours.
+260. **One noise size on every tier**: `NOISE_SIZE = { shape: 128, detail: 32 }` (types.ts), `shapeSize`/`detailSize`
+     removed from `TierConstants`; noise-gpu.ts caches one set per context. Every tier draws the GT's field (M3 #252).
+     Memory, RGBA8 with mips: SHAPE 9.59 MB + DETAIL 0.15 MB + BLUE 4 kB ≈ 9.74 MB on every tier (medium/low were
+     ≈ 1.35 MB). RGBA16F was not taken (≈ 19.2 MB, no measurable gain, #256).
+261. **The GT draws adaptive tiles** (`gt.ts`, moved out of targets.ts): 128 px blocks walked as quadtrees, a tile
+     starting at 128², halved while its estimated draw time (÷4 per halving) exceeds 50 ms, doubled under 10 ms; each
+     block remembers its size for the next sweep. One draw per animation frame inside its own `TIME_ELAPSED` query +
+     fence; the next draw waits for the result (disjoint or no extension → wall time). The frame loop's own query is
+     skipped while gt=1 (queries can't nest; renderer.ts, one line). `__vol.gt` adds `draws`, `drawMs`, `maxDrawMs`.
+262. **B's ground truth is not rendered (T15, open).** Tiles can't shorten B's worst draws: a tile takes as long as its
+     slowest pixel, and B's 3.4° sun gives grazing rays near it long marches with a sun march at every lit sample. Every
+     run lost the context within 1–5 min, at tiles around the sun. Watchdog off, a quiet GPU, per-pixel lit and
+     sun-march caps, and a ≤ 50% duty all failed; the caps and the duty were reverted. Kept: the GT's fine step is
+     ≥ half the pixel's footprint, jittered per step (A's streak metric unchanged; A, A-away and C rendered with it), a
+     guard against nonsense timer results, and `__vol.gt.rect`. DPR 1 GTs: A ≈ 520 s, A-away ≈ 390 s, C ≈ 110 s (T12's
+     A: 1 h 43 min). Next: a per-pixel iteration count of the GT lighting marches (lighting.glsl.ts, T16).
+263. **cloudAtSun retuned for takram's scale** (`sun-cell.ts`): altKm 2.2 → 1.9, edgeShift 0.8 → 0.4. With 3.3 km cells
+     the forced edge is lobed, and at 2.2 km it covered B's limb before the disc centre at every shift. Dev probe: B
+     centre T 0.374, limb 0.927; A covered 0.075 × clear. e2e thresholds unchanged; `lab-cloud-at-sun` passes 3/3.
+264. **T15 costs GPU time on cumulus** (`lab:gpu`, `.shots/volumetric-lab/T15/gpu.json`, layered, mean + compositor):
+     desktop high A / B / C 5.64 / 6.07 / 3.91 ms (M3 4.78 / 4.97 / 4.04); mobile low 3.08 / 3.30 / 1.84 ms (M3 2.84 /
+     2.65 / 1.74), so A and B are now over mobile's 3 ms. Slowest frames: desktop high to 33.7 ms (B), mobile low to
+     15.9 ms (B). The sources are the doubled coverage (more marched cloud), the gate's extra SHAPE read per probe and
+     sample, and 128³ SHAPE on medium/low. The budget stays the owner's decision (#254); T15 does not trade the field
+     the GT defines for it.
+265. **bodyStd ≥ 1.5× M3's GT is missed** (frame 1.00×, crops 1.1–1.4×; darkBody 0.0795 → 0.0762). The new field's
+     lobes show at 100% in A's shaded underside (g4), where M3's had one smooth belly, but the dark bodies' contrast is
+     set by the lighting (ambient, sky-light: T16), not by the density's scale. Not chased further in T15's files.
+
 ## Volumetric clouds lab: T16 directional sky light, CIE overcast, fireflies (2026-11-29)
 
 266. **Sky light by direction: 9 RGB L2 spherical harmonics, projected on the CPU.** `src/lib/sky/volumetric/sky-sh.ts`
