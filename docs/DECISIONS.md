@@ -723,3 +723,80 @@ in the number range the conductor reserved for it (#230–#239).
      The strict review fails: lobes in A's dark bodies, hatching/terraces in shaded flanks (in the GT too), the dot
      lattice before the history settles, C's horizon rows, B's flat "pill" cloud and opaque disc crossing, and mobile
      high's edge staircase. Model error is pending: there are no photos. Details: `TASKS.md` M3.
+
+## Volumetric clouds lab: T17 review tooling, seed sweep, ground-truth runner, tier consistency (2026-11-29)
+
+The detail is in `docs/volumetric/TASKS.md` (T17) and `docs/volumetric/handoffs/T17.md`. T17 wrote this section itself,
+in the number range the conductor reserved for it (#276–#285).
+
+276. **The seed sweep reads the mean of 16 whole frames, not the tier's own pipeline.** `pnpm lab:seeds` loads each seed
+     at 720×450 DPR 1, tier high, frozen, with `&seed=<n>&debug=transmittance` as the task named, and three params more:
+     `scale=1&reproject=0&accum=16`. Every px of the frame is marched on its own, each frame is whole, and the reading is
+     the renderer's mean of 16 frames. It is still the high tier's model (192 steps, 128³ SHAPE, 512² shadow map).
+     - Why: on the tier's own pipeline (0.35 cloud target, jittered history) a reading is not a property of the field.
+       Seed 68, state A: nearest edge 4.44° in one run of the 200-seed sweep and 3.33° in the next, 2.80° and 2.47° at
+       1440×900, 2.84° with this sweep. A wisp beside the sun that the 252×158 target loses at one moment and keeps at the
+       next decides whether the "nearest edge" is it or the next cloud, degrees away. Seed 68 was that first sweep's
+       first seed; it fails the 3–6° criterion.
+     - One whole frame is not enough either. `reproject=0` marches every px each frame, but the march's start is blue-noise
+       jittered per frame (`uFrame`): the nearest edge px moved by one between two runs (5 of 12 seeds identical), and a
+       wisp thinner than the step is hit by some frames and missed by others (seed 68: 1.84° on one frame). The mean of 16
+       read identically on 12 of 12 seeds, twice.
+     - `LIVE=1` reads the tier's own pipeline instead (mode `live`), for that comparison; the first sweep's files are kept
+       as `seeds/<sources8>-A-live.json` and must not be used to choose a seed.
+     - The reading is at 720×450, as the task fixed it. A wisp under 2 px there reads further away than at 1440×900 with
+       the same settings: 0.43° on seed 182, 0.42° on seed 72 (single frames). Look at the top seeds at review size.
+277. **How the transmittance view is read.** `marchDebug` returns T as rgb with alpha 0, and `reprojectComposite` passes it
+     through `displayColor`, so a byte is `srgb(shoulder(T))`; the sweep inverts both (`transmittanceOf`). Measured, one
+     byte level is 0.006 of T near 0.5 and 0.014 near 0.9, where the shoulder and the top of the sRGB curve compress it:
+     byte 240 reads T 0.888 and byte 241 reads 0.902, so a sun at the 0.9 threshold is told to about 0.007. The sun's px is
+     computed (`sunPxOf`, #237: `window.__vol` exposes no sun position). `nearestEdgeDeg` is the exact angle between the
+     sun's direction and the ray through the centre of the nearest px above the horizon with T < 0.5 (px per degree is not
+     constant in a pitched 60° camera: 5.9085° from A's sun to the px at +33, +27); `coveredFraction` is the share of the
+     px above the horizon row (round(0.82 · h)) with T < 0.5. Covered means T < 0.5, the edge's threshold, since the task
+     named no second one. The T = 0.5 contour lies up to half a px (0.06°) nearer the sun than that px's centre.
+278. **The sweep's first numbers are the baseline for M4.** On M3's model, state A, seeds 1–200, 4.5 min: 11 qualify:
+     182 (4.17°, 0.348 covered), 158 (4.94°, 0.357), 106 (4.96°, 0.361), 15 (4.97°, 0.304), 64 (3.99°, 0.449), 144 (3.99°,
+     0.459), 116 (5.09°), 161 (5.27°), 72 (3.14°), 45 (5.87°), 99 (5.96°). The edge is the binding constraint: 81 seeds
+     have the sun covered, and of the 119 with a clear sun 89 have their nearest cloud more than 6° away, 10 under 3°, 20
+     in range, and 9 of those fail coverage. Over all seeds the edge is 0.07–32.9° (median 4.48°) and coverage 0.14–0.62
+     (median 0.39). The field changes in T15: run it again, and compare with `seeds/d4db39f3-A-full.json`.
+279. **A ground truth is keyed by a hash of the model, and skipped when it exists.** `pnpm lab:gt` writes
+     `.shots/volumetric-lab/gt/<state>-<hash8>.png` and a JSON sidecar (frames, time taken, the hash and every source's
+     digest, the URL, the viewport). The hash is SHA-256 over the GLSL modules (`src/components/sky/volumetric/*.glsl.ts`,
+     name order) and `noise-gpu.ts`, each as its path, a NUL, its bytes and a NUL, then the state's lab URL (path and whole
+     query). A state whose files exist with the current hash is skipped: the hours go once per model. The hash is the
+     task's list and nothing more: a change in `weather-map.ts`, `noise/*.ts`, `scene.ts`, `types.ts` or the GT passes in
+     `targets.ts` re-keys nothing (Request 1 in the hand-off). A unit test ties the list to `GLSL_CONTRACT`.
+280. **The ground-truth runner has no overall timeout, and a lost context is an error.** `lab:gt [A A-away B C …]
+     [--keep-going]` renders one state at a time at DPR 1, 1440×900, waits for `window.__vol.accumReady` for as long as it
+     takes, and prints the renderer's progress every 30 s (sweeps folded, the sweep in progress, the last sweep's time and
+     the mean's, the time left). A lost GPU context (the canvas's `webglcontextlost`, or `gl.isContextLost()`) exits with
+     code 1 and writes nothing: a mean of blank sweeps is not a reference. `--keep-going` goes on with the next state on a
+     fresh page and still exits 1. A page that stops answering for five minutes is an error too. The capture hides the
+     lab's chrome (the controls pill, Next's dev indicator): the dark pill would sit in the reference. B is named by
+     default although its ground truth loses the context on macOS every time (T12): `lab:gt A A-away C` skips it.
+     Verified on the exported core at 360×225 and 180×113 (a 64-sweep mean each, 5 m 44 s and 5 m 03 s) and with a forced
+     loss (`WEBGL_lose_context`, rejected at 12.5 s); the command's loop, skip and usage branches on a real C at
+     1440×900, which was stopped at sweep 18 of 64 after 28 min with two other sessions rendering on the same GPU (its
+     sweeps ran 48–260 s against T12's 32 s alone). T17 completed no ground truth at full size.
+281. **`lab:shots` pairs its `-gt` states with `lab:gt`'s files instead of rendering them.** This retires #239's
+     15-minute wait and #250 (3). `pair-<state>-gt.png` is at DPR 1, the ground truth's scale: the live high-tier shot's
+     crops box-filtered to 300×300 beside the ground truth's (the live crops start on even device px, so the 2×2 box is
+     exact), the two 150-px bands under them. It uses the newest file in `gt/` whose hash is the working tree's sources';
+     a ground truth of another model is named in the skip line, never paired. Naming a `-gt` state also shoots the live
+     cell the pair needs (the state, high tier, 1440×900) when the run hasn't it. Nothing renders a ground truth in
+     `lab:shots` any more, so `sheet.png` has no "ground truth" section.
+282. **Tier consistency is measured on 8×8 box means of luma, with no gate.** `pnpm lab:tiers [states]` captures the high,
+     medium and low tiers of each state at 1440×900 DPR 1, frozen, one seed (`SEED`, default 1), reduces each to whole 8×8
+     block means of Rec.709 luma kept in floats, and reports medium against high and low against high: mean |ΔL| and p99,
+     in % of luma, over the block rows above the horizon and over the whole frame. On M3's model (sky, mean / p99):
+     A 3.83 / 47.2 and 3.93 / 47.8; A-away 3.02 / 37.3 and 3.04 / 37.3; B 1.23 / 16.9 and 1.23 / 17.3; C 0.57 / 2.8 and
+     0.59 / 2.8. Medium and low read alike and far from high because they share the 64³ SHAPE noise against high's 128³
+     (M3 #252); C's deck is the same field on every tier. These are the before, for T15.
+283. **One file outside the ownership list: `tests/unit/vol-lab-tools.test.ts` (26 tests).** It tests the pure parts of
+     the three new modules (the hash and the ground truths on disk, the view's decode, the angles, the criteria, the block
+     means), as T9's and T13's tests do theirs, and it is what typechecks them under `pnpm typecheck`: the `.mts` probes
+     are outside `tsc`'s include (T9 R3). A new file, so it collides with no task; the conductor can drop it.
+284. **`LabState.seed` needed no change.** The task's conditional did not fire: `seed` was already a URL parameter (int32,
+     default 1, round-tripped in `vol-lab-state.test.ts`) and `sceneFor` already passes it to `WeatherMapParams.seed`.

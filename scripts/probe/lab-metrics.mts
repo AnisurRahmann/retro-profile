@@ -18,21 +18,21 @@ export const GRID_Y = [0.25, 0.55] as const;
 export type CropRect = { name: string; x: number; y: number; w: number; h: number };
 
 /**
- * Where a frame's crops sit, in device px: g0..g5 row-major, then the band, the BAND_SIZE px above the horizon.
- * Defined for a 1440×900 DPR 2 frame (2880×1800) or larger; a smaller frame gets a RangeError rather than crops
- * that fall off its edge.
+ * Where a frame's crops sit, in device px: g0..g5 row-major, then the band, the band px above the horizon. Defined for
+ * a 1440×900 DPR 2 frame (2880×1800) or larger at the default sizes; a smaller frame gets a RangeError rather than
+ * crops that fall off its edge. T17: `crop` and `band` scale both down for a DPR 1 frame (300 and 150: a ground truth's).
  */
-export function cropRects(width: number, height: number): CropRect[] {
+export function cropRects(width: number, height: number, crop = CROP_SIZE, band = BAND_SIZE): CropRect[] {
   const out: CropRect[] = [];
   GRID_Y.forEach((fy, r) =>
     GRID_X.forEach((fx, c) =>
-      out.push({ name: `g${r * 3 + c}`, x: Math.round(fx * width) - CROP_SIZE / 2, y: Math.round(fy * height) - CROP_SIZE / 2, w: CROP_SIZE, h: CROP_SIZE }),
+      out.push({ name: `g${r * 3 + c}`, x: Math.round(fx * width) - crop / 2, y: Math.round(fy * height) - crop / 2, w: crop, h: crop }),
     ),
   );
-  out.push({ name: "band", x: 0, y: Math.round(GEOMETRY.HORIZON_AT * height) - BAND_SIZE, w: width, h: BAND_SIZE });
+  out.push({ name: "band", x: 0, y: Math.round(GEOMETRY.HORIZON_AT * height) - band, w: width, h: band });
   for (const r of out) {
     if (r.x < 0 || r.y < 0 || r.x + r.w > width || r.y + r.h > height) {
-      throw new RangeError(`crops of a ${width}×${height} frame fall outside it (they need 2880×1800, a 1440×900 DPR 2 frame)`);
+      throw new RangeError(`crops of a ${width}×${height} frame (${crop} px) fall outside it: ${crop}-px crops need at least ${3 * crop}×${Math.ceil(2.25 * crop)} px (2880×1800 is a 1440×900 DPR 2 frame)`);
     }
   }
   return out;

@@ -24,6 +24,7 @@ don't collide. The detail goes in `handoffs/<id>.md`.
 | **T12** Lighting and sampling rebuild (BSM, adaptive march, GT) | Claude Code | M2 | `density`, `lighting`, `march`, `bsm` `.glsl.ts`, the BSM and GT parts of `targets.ts`, `TIERS` steps/BSM in `types.ts`, `lab-state.ts` `gt`, `sun-cell.ts`, `PORT.md`, `third_party/three-geospatial/` | inline (the conductor's prompt) |
 | **T14** 4×4 temporal reuse, tier configs, the budget | Claude Code | T12, T13 | `reproject.glsl.ts`, the temporal parts of `targets.ts`, `tiers.ts`, `TIERS` in `types.ts`, the frame-loop wiring in `renderer.ts` | inline (the conductor's prompt) |
 | **M3** Merge and review of T12–T14 | Claude Code | T12–T14 | everything volumetric (review fixes), BRIEF, DECISIONS | inline |
+| **T17** Seed sweep, GT runner, tier consistency | GLM | M3 | `scripts/probe/lab-*.mts` + package scripts, BRIEF "Tools" (append) | inline (the conductor's prompt) |
 
 **Order.** T1, T2, T3 and T4 can run in parallel once T0 is merged. T5 needs T4, and T6 needs T3. M1 waits for all
 six. Then T7, then T8. T8 ends with status `needs-human`: the owner reviews the lab before anything reaches the home
@@ -901,3 +902,71 @@ covered; photos for the model error; B's ground truth (a resumable GT, T12 R0). 
 (finer shape tile or tricubic reads, re-render every GT), lobes in dark bellies, C's horizon rows, B's pill cloud and
 flat backlit fills, the 4×4 staircase on outlines, shadow-map/background frames over 8 ms.
 <!-- /M3 -->
+
+<!-- T17 -->
+### T17: seed sweep, ground-truth runner, tier consistency
+
+**Status:** done (2026-11-29, `vol/T17-tools`, from `feat/weather-v6` at `a6158a0`). Three probes on three shared modules,
+each run once end to end on the current field. Two departures from the task's letter, both deliberate and logged
+(DECISIONS #276, #283): the sweep reads the mean of 16 whole frames (`scale=1&reproject=0&accum=16`) rather than the
+tier's own pipeline, because a reading on the pipeline is not reproducible from one run to the next; and one test file
+sits outside the ownership list. `lab-state.ts` is untouched: `LabState.seed` was already there.
+
+**Files:**
+- `scripts/probe/lab-model.mts`: the review states' URLs (`reviewState`, `A-away` = A turned 180° from the sun), the
+  ground truth's (`gtPath`, `gtStateOf`), the model hash (`modelSourcePaths`, `hashModel`, `modelHash`), the ground
+  truths on disk (`GT_DIR`, `gtName`, `groundTruths`, `isComplete`, `findGroundTruth`).
+- `scripts/probe/lab-transmittance.mts`: the view's decode (`displayColor` backwards: `transmittanceOf`,
+  `transmittancePlane`), the camera (`viewRayOf`, `angleDeg`, `horizonRow`), what one frame reads (`measureSunField`)
+  and the sweep's criteria (`qualifies`, `rankSeeds`).
+- `scripts/probe/lab-page.mts`: Chromium on the GPU, `waitReady`, `shootCanvas` (the chrome hidden), `fmtDuration`.
+- `scripts/probe/lab-seeds.mts`: `pnpm lab:seeds`. `scripts/probe/lab-gt.mts`: `pnpm lab:gt` (its core,
+  `renderGroundTruth` and `saveGroundTruth`, is exported: a scratch harness drove it at 360×225 and forced a context
+  loss). `scripts/probe/lab-tiers.mts`: `pnpm lab:tiers`.
+- `scripts/probe/lab-shots.mts`: the four `-gt` states are pairs from `lab:gt`'s files (T17); no ground-truth render, no
+  `GT_TIMEOUT_MS`, no "ground truth" section in `sheet.png`.
+- `scripts/probe/lab-image.mts`: `boxReduce`, `quantile`, `meanAbsDiff` (T17's section at the end). `lab-metrics.mts`:
+  `cropRects` takes a crop and a band size.
+- Tests: `tests/unit/vol-lab-tools.test.ts` (26, new).
+- `package.json`: `lab:seeds`, `lab:gt`, `lab:tiers`. `docs/volumetric/BRIEF.md`: "Tools", appended.
+  `docs/DECISIONS.md`: #276–#284. `docs/volumetric/handoffs/T17.md`.
+
+**How to verify:**
+- Gates: `pnpm typecheck && pnpm lint && pnpm test`. Then `pnpm vitest run tests/unit/vol-lab-tools.test.ts`.
+- Every probe typechecks under T9's recipe (`.scratch/tsconfig.probes.json`: `include` the `lab-*.mts`), `strict` and
+  `noUncheckedIndexedAccess`.
+- Without `LAB_URL` each of the three exits 2, as the other probes do.
+- With a dev server (`WEATHER_MOCK=1 CHAT_MOCK=1 NEXT_DIST_DIR=.next-t17 pnpm dev -p 3017`), `LAB_URL=http://localhost:3017`:
+  - `pnpm lab:seeds` (200 seeds, 4.5 min): 11 qualify on M3's model, 182 first (4.17°, 0.348). `.shots/volumetric-lab/seeds.json`,
+    the copy under `seeds/d4db39f3-A-full.json`; `LIVE=1 pnpm lab:seeds` is the tier's own pipeline (`…-A-live.json`: 12, 68 first).
+    Run it twice: the readings are identical to the last digit.
+  - `pnpm lab:tiers` (53 s): the table below, `.shots/volumetric-lab/tiers.json`, the 12 captures in `tiers/`.
+  - `pnpm lab:gt C` (35 min on an M2 alone, T12; far longer with another render on the GPU):
+    `.shots/volumetric-lab/gt/C-d01947a3.png` and `.json`; a second `pnpm lab:gt C` skips. **T17 finished none at full
+    size:** its C was stopped at sweep 18 of 64 while two other sessions rendered on the same GPU. The runner is verified
+    on a 360×225 and a 180×113 C (64 sweeps each, a forced context loss rejected), and its skip and usage branches with
+    the command itself.
+  - `pnpm lab:shots` (7 min, default six): `.shots/volumetric-lab/T17-run/`, 28 shots, 112 crops, the numbers of M3 within run
+    noise. `RUN_DIR=.shots/volumetric-lab/T17-run pnpm lab:shots C-gt` then gives `pair-C-gt.png` from the ground truth
+    above. (In T17 the pair path ran against a fixture, a 1440×900 image with a valid sidecar. That found a layout bug,
+    since fixed; the sheet was looked at.)
+
+**Tiers on the current field** (`lab:tiers`, 8×8 box means of luma, mean |ΔL| / p99 in %, the sky above the horizon):
+
+| State | medium vs high | low vs high |
+| --- | --- | --- |
+| A | 3.83 / 47.2 | 3.93 / 47.8 |
+| A-away | 3.02 / 37.3 | 3.04 / 37.3 |
+| B | 1.23 / 16.9 | 1.23 / 17.3 |
+| C | 0.57 / 2.8 | 0.59 / 2.8 |
+
+**Notes for the next task:**
+- **T15 and M4:** run `lab:seeds` again once the field changes; the 11 seeds above are the baseline. The edge is the
+  binding constraint (89 of 119 sun-clear seeds have their nearest cloud over 6° away). Look at the top seeds at 1440×900
+  before picking one: the reading is at 720×450.
+- **Re-render every ground truth after T15:** a change in any `*.glsl.ts` or `noise-gpu.ts` re-keys them, so `lab:gt`
+  renders again and `lab:shots` stops pairing with the old ones. A change in `weather-map.ts`, `noise/*.ts`, `scene.ts`,
+  `types.ts` or `targets.ts` does **not** re-key them: delete `gt/` or add the file to `modelSourcePaths`.
+- B's ground truth still loses its context; `pnpm lab:gt` names it by default, so `pnpm lab:gt A A-away C` or `--keep-going`.
+- The model hash does not cover the viewport: a ground truth is 1440×900 by definition, and `lab:shots` refuses another size.
+<!-- /T17 -->
