@@ -916,3 +916,18 @@ flat backlit fills, the 4×4 staircase on outlines, shadow-map/background frames
 | 5 | Shots, GTs, pairs, `lab:gpu` | **DONE** (B GT ✗) | `.shots/volumetric-lab/T16/`, `gt/pair-C.png`, `gpu.json`; desktop still over budget (#274) |
 | 6 | Gates, docs | **DONE** | typecheck, lint, test, build, check:bundle green; DECISIONS #266–#275 |
 <!-- /T16 -->
+
+<!-- T18 -->
+## T18: frame-time spikes, outline quality, budget (`vol/T18-perf`, hand-off `handoffs/T18.md`)
+
+| # | Task | Status | Evidence |
+| --- | --- | --- | --- |
+| 0 | Precondition: T15 and T16 done | **FAIL** | T15: no handoff on branch, commit "partial"; T16: "partial". Owner: merge what's committed (#286) |
+| 0b | Merge T15 + T16 | **DONE** | `23bb2a3`, `17a6dbc`, both clean; gates green, e2e lab-smoke + lab-cloud-at-sun 3/3 |
+| 1 | Per-pass timer queries | NOT STARTED | |
+| 2 | BSM tiling, background scheduling | NOT STARTED | |
+| 3 | Outline comparison (a)/(b)/(c) per tier | NOT STARTED (blocked on T15's GTs) | |
+| 4 | Decision table, per-tier config, desktop default | NOT STARTED | |
+| 5 | Shots, `lab:gpu`, `lab:tiers` | NOT STARTED | |
+| 6 | Gates, docs | **DONE** for the merge | `handoffs/T18.md` |
+<!-- /T18 -->

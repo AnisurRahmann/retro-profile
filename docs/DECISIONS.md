@@ -779,3 +779,8 @@ in the number range the conductor reserved for it (#230–#239).
      commit; fireflies = pixels above 1.1 × the GT's p99.9 per crop of the 3×2 grid, plus 7×7-median specks; body
      hue = pixels with T < 0.1 at or below the crop's median luma. The probes live in `.scratch/t16/` (not committed).
      C against its GT: 0 px over (646 before the fix), frame mean +1.4%, zenith +18% (the two-stream term).
+286. **T18 merges T15 and T16 as committed, though neither is done.** The precondition failed (T15: no handoff on
+     `vol/T15-noise-scale`, commit marked partial; T16: handoff says partial). The owner chose to merge anyway. T15's
+     session was still live, so its uncommitted work in `../rp-T15` (handoff, DECISIONS #256–#265, a `gt.ts` change,
+     `tsconfig.json`) stays out: merge `vol/T15-noise-scale` again once it lands. Both merges were textually clean;
+     T15's `NOISE_SIZE` and T16's `uSkySH0..8` are independent and kept as written. T18's perf work is not started.
