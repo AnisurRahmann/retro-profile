@@ -10,6 +10,8 @@
  * sum + comp with the target. Prints a table and writes <run>/gpu.json (RUN_DIR files it beside a lab:shots run).
  * T14 adds `frame`: the cloud context's slowest single frame in the window (__vol.gpuFrameMaxMs, resets excluded;
  * the brief's cap is 8 ms). `max` is the slowest 60-frame mean, as before.
+ * T18 adds `f.p99` / `f.max`: single frames summed over both canvases (__vol.frameStats, resets excluded), and the
+ * budget's three limits (GPU_TARGETS: mean, p99, max; each + comp): `OVER mean|p99|max` names the ones missed.
  * Needs a dev or test build running: LAB_URL is required, and there is no default port.
  * Usage: LAB_URL=http://localhost:<port> pnpm lab:gpu [A B C ...]   (states; default all)   OUTS=single,layered
  */
@@ -99,10 +101,12 @@ const stats = (xs: number[]) => {
   };
 };
 
-const targetMs = (tier: QualityTier, vp: (typeof VIEWPORTS)[number]) => {
-  const t = tier === "high" ? GPU_TARGETS.high : tier === "low" ? GPU_TARGETS.low : null;
-  return t && t.width === vp.w && t.height === vp.h && t.dpr === vp.dpr ? t.ms : null;
+const targetLimits = (tier: QualityTier, vp: (typeof VIEWPORTS)[number]) => {
+  // T18: desktop medium answers to the desktop budget too (the governor's fallback for desktop).
+  const t = tier === "high" || tier === "medium" ? GPU_TARGETS.high : GPU_TARGETS.low;
+  return t.width === vp.w && t.height === vp.h && t.dpr === vp.dpr ? t : null;
 };
+const targetMs = (tier: QualityTier, vp: (typeof VIEWPORTS)[number]) => targetLimits(tier, vp)?.ms ?? null;
 
 const mean = (xs: number[]) => (xs.length ? xs.reduce((a, b) => a + b, 0) / xs.length : null);
 
@@ -137,7 +141,7 @@ const browser = await chromium.launch({ args: ["--use-angle=metal", "--enable-gp
 console.log(`Lab GPU ms/frame · EXT_disjoint_timer_query_webgl2 · ${MEASURE_MS / 1000} s per cell · ${BASE}`);
 console.log("sum = cloud + bg context (amortised means); comp = VizCompositorThread ms/frame (target cells); OVER: sum + comp");
 console.log(
-  `${"state".padEnd(6)}${"tier".padEnd(7)}${"out".padEnd(8)}${"viewport".padEnd(16)}${"sum".padStart(7)}${"p95".padStart(7)}${"max".padStart(7)}${"frame".padStart(7)}${"cloud".padStart(7)}${"bg".padStart(6)}${"comp".padStart(6)}  ${"n".padStart(3)}${"frames".padStart(6)}`,
+  `${"state".padEnd(6)}${"tier".padEnd(7)}${"out".padEnd(8)}${"viewport".padEnd(16)}${"sum".padStart(7)}${"p95".padStart(7)}${"max".padStart(7)}${"frame".padStart(7)}${"f.p99".padStart(7)}${"f.max".padStart(7)}${"cloud".padStart(7)}${"bg".padStart(6)}${"comp".padStart(6)}  ${"n".padStart(3)}${"frames".padStart(6)}`,
 );
 for (const vp of VIEWPORTS) {
   const page = await browser.newPage({
@@ -156,15 +160,23 @@ for (const vp of VIEWPORTS) {
         const { samples, cloud, bg, frames, error } = await measure(page);
         // T14: the slowest single frame of the cloud context in the window (resets excluded), from __vol.passes.
         const frameMax = await page.evaluate(() => (window as { __vol?: VolDebug }).__vol?.gpuFrameMaxMs ?? null);
+        // T18: both canvases per frame (resets excluded).
+        const fs2 = await page.evaluate(() => (window as { __vol?: VolDebug }).__vol?.frameStats ?? null);
         const { mean: sum, p95, max } = stats(samples);
         const target = targetMs(tier, vp);
         const comp = target !== null && !error ? await compositorMs(page) : null;
         const total = sum === null ? null : sum + (comp ?? 0);
-        const over = target !== null && total !== null && total > target;
+        const lim = targetLimits(tier, vp);
+        const missed = !lim || total === null ? [] : [
+          ...(total > lim.ms ? ["mean"] : []),
+          ...(fs2 && fs2.p99 + (comp ?? 0) > lim.p99Ms ? ["p99"] : []),
+          ...(fs2 && fs2.max + (comp ?? 0) > lim.maxMs ? ["max"] : []),
+        ];
+        const over = missed.length > 0;
         const miss = !error && !samples.length ? "EXT_disjoint_timer_query_webgl2 unavailable" : error;
         const ms = (x: number | null, w = 7) => (x === null ? "–".padStart(w) : x.toFixed(2).padStart(w));
         console.log(
-          `${id.padEnd(6)}${tier.padEnd(7)}${out.padEnd(8)}${`${vp.w}×${vp.h} DPR ${vp.dpr}`.padEnd(16)}${ms(sum)}${ms(p95)}${ms(max)}${ms(frameMax)}${ms(mean(cloud))}${ms(out === "layered" ? mean(bg) : null, 6)}${ms(comp, 6)}  ${String(samples.length).padStart(3)}${String(frames).padStart(6)}${over ? "  OVER" : ""}${ran !== tier ? `  RAN ${ran}` : ""}${ranOut !== out ? `  OUT ${ranOut}` : ""}${miss ? `  ${miss}` : ""}`,
+          `${id.padEnd(6)}${tier.padEnd(7)}${out.padEnd(8)}${`${vp.w}×${vp.h} DPR ${vp.dpr}`.padEnd(16)}${ms(sum)}${ms(p95)}${ms(max)}${ms(frameMax)}${ms(fs2?.p99 ?? null)}${ms(fs2?.max ?? null)}${ms(mean(cloud))}${ms(out === "layered" ? mean(bg) : null, 6)}${ms(comp, 6)}  ${String(samples.length).padStart(3)}${String(frames).padStart(6)}${over ? `  OVER ${missed.join("|")}` : ""}${ran !== tier ? `  RAN ${ran}` : ""}${ranOut !== out ? `  OUT ${ranOut}` : ""}${miss ? `  ${miss}` : ""}`,
         );
         rows.push({
           state: id,
@@ -177,6 +189,8 @@ for (const vp of VIEWPORTS) {
           gpuP95Ms: p95,
           gpuMaxMs: max,
           frameMaxMs: frameMax,
+          bothFrame: fs2,
+          missed,
           cloudMeanMs: mean(cloud),
           bgMeanMs: out === "layered" ? mean(bg) : null,
           compositorMs: comp,
@@ -214,5 +228,7 @@ fs.writeFileSync(
     2,
   )}\n`,
 );
-console.log(`\ntargets: high ≤ ${GPU_TARGETS.high.ms} ms at ${GPU_TARGETS.high.width}×${GPU_TARGETS.high.height} DPR ${GPU_TARGETS.high.dpr} · low ≤ ${GPU_TARGETS.low.ms} ms at ${GPU_TARGETS.low.width}×${GPU_TARGETS.low.height} DPR ${GPU_TARGETS.low.dpr}`);
+console.log(
+  `\ntargets (+ comp): desktop high/medium mean ≤ ${GPU_TARGETS.high.ms}, p99 ≤ ${GPU_TARGETS.high.p99Ms}, max ≤ ${GPU_TARGETS.high.maxMs} ms at ${GPU_TARGETS.high.width}×${GPU_TARGETS.high.height} DPR ${GPU_TARGETS.high.dpr} · mobile low mean ≤ ${GPU_TARGETS.low.ms}, max ≤ ${GPU_TARGETS.low.maxMs} ms at ${GPU_TARGETS.low.width}×${GPU_TARGETS.low.height} DPR ${GPU_TARGETS.low.dpr}`,
+);
 console.log(file);

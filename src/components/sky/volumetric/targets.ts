@@ -360,10 +360,11 @@ export function createBackgroundLayer(canvas: HTMLCanvasElement, tier: QualityTi
         else if (v.length === 3) gl.uniform3fv(l, v);
         else gl.uniform4fv(l, v);
       }
-      gl.activeTexture(gl.TEXTURE0 + TEXTURE_UNITS.uBlue);
-      gl.bindTexture(gl.TEXTURE_2D, blue);
+      // The back buffer first: creating it binds its texture to the active unit, which must not stay uBlue's.
       const [w, h] = [canvas.width, canvas.height];
       const b = strip && strip.of > 1 ? backFor(w, h) : null;
+      gl.activeTexture(gl.TEXTURE0 + TEXTURE_UNITS.uBlue);
+      gl.bindTexture(gl.TEXTURE_2D, blue);
       gl.bindFramebuffer(gl.FRAMEBUFFER, b ? b.fbo : null);
       gl.viewport(0, 0, w, h);
       if (b) {
