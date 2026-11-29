@@ -1022,3 +1022,88 @@ in the number range the conductor reserved for it (#276–#285).
      `types.ts` constants change a ground truth without re-keying it. Not changed in M4 (it would re-key the GTs just
      rendered); extend `modelSourcePaths` in the next round, and delete `gt/` after any change to those files until
      then.
+
+## Volumetric clouds: I1 home preview behind NEXT_PUBLIC_SKY_VOL (2026-11-29)
+
+303. **A build flag, a module constant, a literal at the import, a bundle check.** `NEXT_PUBLIC_SKY_VOL` is in
+     `next.config.ts` `env` (folded like `NEXT_PUBLIC_E2E` and `NEXT_PUBLIC_SKY_DEBUG`, #120). `SkyRenderer.tsx` keeps
+     a module constant `VOL` and guards every new branch with `VOL && volOn` (`volOn`: `?vol=0` keeps the existing
+     sky in the same build). The constant alone was not enough: with it folded to false Turbopack still emitted the
+     home layer's chunk and kept its loader in the renderer chunk (+0.1 kB), because it decides chunking before the
+     minifier removes dead code. The `import()` is therefore guarded by the env comparison written out at the import
+     itself (`process.env.NEXT_PUBLIC_SKY_VOL === "1" ? await import(...) : null`), which Turbopack evaluates; the
+     default build's renderer chunk is back to T18's 34.7 kB. `scripts/check-bundle.ts` fails a default build when
+     the home layer's marker (`VOL_HOME_MARKER`, "sky-vol-home") is in any client chunk, or a volumetric renderer
+     marker ("[vol] tier", "VOL_EARTH_R") is in a chunk any page other than `/lab/*` loads. The lab route's own chunk
+     holds the renderer in every build (its page 404s in production but its client chunk is emitted; T0's gate), so
+     it is excluded from the second check. A VOL build only reports the volumetric chunks' size.
+     **The seam:** `CloudLayer` (`src/lib/sky/volumetric/cloud-layer.ts`, types only): `mount(container, layers,
+     initial)` / `setState(VolSkyState)` / `setTier` / `destroy`. `VolSkyState`: time, sun and moon directions (arc)
+     with their real elevations, the moon's phase, colours, type, coverage, precipitation, wind speed and direction,
+     seed, reduced motion, and the camera (horizon row, FOV, azimuth). The volumetric implementation
+     (`src/components/sky/volumetric/home-layer.ts`) runs the lab renderer unchanged in its layered output; everything
+     specific to it (LabState, the scene, tiers, pause) stays behind the interface, so a baked-plate compositor can
+     implement the same one.
+304. **Weather → clouds (`from-weather.ts`).** /api/sylhet gives the total cloud cover only (Open-Meteo `cloud_cover`;
+     no low/mid layers), so coverage maps from it. Type: cumulonimbus for WMO 95–99; stratus at cover ≥ 0.85 or WMO 3,
+     45/48, 51–57; else cumulus. Coverage: cumulus = cover clamped to 0..0.8 (the field's coverage reads as the share
+     of sky covered: the lab's A, 0.38, covers 43%; above 0.8 the density's broken-sky ramp turns into a deck);
+     stratus 0.9 + 0.1 × smoothstep(0.85, 1, cover) (C is 0.95); cumulonimbus 0.55 + 0.25 × cover. Precipitation
+     max(1 − e^(−mm/5), a floor per condition: drizzle 0.1, rain 0.4, heavy rain and thunder 0.7), so `?wx=rain`
+     rains when the API's mm are 0. Wind: the API's km/h (clamped to the lab's 0..60) and its FROM bearing, which is
+     the lab's convention (270 drifts toward +u). Seed: FNV-1a of the Dhaka date: one field per Dhaka day, changing at
+     Dhaka midnight. A daily seed is not screened like A's 168 (#297): some days put a cloud on the sun.
+305. **The sun and moon come from the arc, not the sky.** The home page draws them on its stylised arc (8–92% of the
+     width). In VOL mode their on-screen positions (the particle layer's: the model's arc points) are un-projected
+     through the volumetric camera (`home-view.ts unproject`, the inverse of `viewRay`), and that direction is
+     `uSunDir`/`uMoonDir`: the disc in `background.glsl`, the key light, the shadow map and the anti-sun horizon. The
+     real elevation (suncalc) still drives the sun's colour, its irradiance and visibility (`uSunColor`,
+     `uSunVisible`), the aureole's strength, the glow and night curves (`uSunElev`), the stars' alpha and the sky
+     colours. **The arc direction is used for consistency with the visible sun, not physical azimuth:** at 11:00 the
+     arc puts the sun higher on screen than its real 40°, and at sunrise on a desktop the arc's horizon is 8% of the
+     viewport above the stage's foot, so the light comes from ~27° up while the colour says 0°. Side effect: the
+     background's star field turns with `uSunDir`'s hour angle, so its rotation follows the arc too.
+306. **Camera on the home page's horizon.** It faces south (azimuth 180°: east left, west right, the home sky's screen
+     convention). Its pitch puts the level ray on the existing atmosphere's horizon at scroll 0, at each breakpoint:
+     the viewport bottom with the fixed band (`flatHorizon`, gutter and centre modes: pitch 30°), and in scene mode
+     (< 1100 px with the stage) the stage scene's far hills (`docTop + SCENE_HORIZON × height`, the tracker's ground
+     line at scroll 0). Vertical FOV 60° (the lab's): the atmosphere is a screen-space gradient with no projection, so
+     its only angular scale is the discs, and at 60° `background.glsl`'s sun and moon are the particle layer's 16/14 px
+     at 900 px tall and ~13/12 px at 812 (its phone sizes 13/12). The celestial layer never scrolls, so the camera
+     doesn't: in scene mode, once the stage has scrolled away, the rows below the horizon show the volumetric
+     background's ground colour where the old atmosphere switched to its "away" sky (a known difference; I1 hand-off).
+307. **Layers and lifecycle in VOL mode.** The volumetric background canvas takes the atmosphere's canvas (z −3) and
+     the cloud canvas the flat clouds' (z −3, later in the document), both under the particles (z −2). The atmosphere
+     and the flat clouds are not created (so their clouds, fog, horizon glow, rain curtains and lightning are off), the
+     lightning scheduler doesn't run (no bolts, sheet flashes or landscape rim), and the particle layer draws no arc,
+     sun, moon or stars (`deck: 1`, `moonVisible: 0`) but keeps birds, planes, meteors and rain. The landscape, the
+     scene slots and the grain are unchanged; the first-paint fallback hands over when the volumetric layer has drawn
+     3 frames (or failed), so the CSS stars don't vanish before the volumetric ones arrive; the landscape hand-over is
+     the same. `setState` resets the renderer's temporal history (D8), so the renderer gets a new state only when its
+     key changes (`volStateKey`: directions to 1e-3, colours, weather, horizon), at most every 100 ms during a scrub,
+     and once more when it settles (a trailing timer); live, that is about once a minute. Reduced motion: the clock and
+     drift freeze (`LabState.freeze`), the renderer draws for 2.5 s after each state (the 4×4 history fills) and then
+     holds the frame. Tier: `auto` (medium on every pointer, T18 #293, stepping down on slow frames); `?tier=` in VOL
+     builds. Two additions to the renderer's API, inputs only: `RendererOptions.scene` (applied after `sceneFor`, at
+     start and on `setState`) and `VolRenderer.setPaused`. The cloud model, lighting and pipeline are untouched.
+308. **Backing in VOL mode: one conservative cloud, no clearing.** `backing.ts` doesn't model the volume, so in VOL
+     mode its scene gets one cloud span over the whole viewport (whenever coverage ≥ 0.05) with the brightest
+     plausible volumetric cloud for the real sun elevation and type (`home-backing.ts`, from `lighting.glsl.ts`'s
+     constants, pinned by a test): cumulus/cumulonimbus a sunlit face at τ = 0 seen side-on (the 8 octaves at cos θ 0)
+     plus the sky light; stratus the deck's base at the brief's least deck τ (30) through the two-stream diffuse term
+     at the zenith; through `displayColor`. Noon cumulus reads (255, 255, 254), 16:45 (255, 225, 129), the 13:00 deck
+     (144, 141, 135) (brighter than M4's measured ~0.35 luma deck, so it errs toward backing). There is no text
+     clearing (a volume can't be thinned behind text: `startBacking(…, { clearing: false })`), so the cloud counts at
+     full alpha. The rules, the halo curve and `decide()` are unchanged. Consequence: by day every loose text element
+     wears a chip (the hero's four wear the 0.9 halo while a scrub runs, which does not reach 7:1 on a white cloud).
+309. **Measured, not budgeted (VOL builds).** `NEXT_PUBLIC_SKY_VOL=1 pnpm build` + `NEXT_PUBLIC_SKY_VOL=1 pnpm
+     check:bundle`: up-front sky JS 10.6 kB (budget 13.0), renderer 35.4 kB (**over** the 35.0 budget by the VOL
+     branches), and the volumetric chunks loaded after the renderer 47.3 kB gzip (2 chunks: the home layer and the
+     lab renderer it shares). Budgets were not changed: a VOL build is a preview, and `check:bundle` fails it on the
+     renderer budget by design. A default build: 10.6 / 34.7 kB, no volumetric chunk. `pnpm home:vol` on the VOL
+     build (Apple M2, auto = medium, 11:00 partly; both canvases per frame, mean / p99 / max): 1440×900 DPR 2 top
+     3.76 / 15.3 / 17.2 ms (23 of 313 frames over 8), scrolling to the footer 4.25 / 10.8 / 10.8; 375×812 DPR 3 top
+     3.27 / 7.0 / 8.5, scrolling 3.77 / 9.3 / 13.0. No main-thread task over 50 ms while scrolling (longest 28 ms),
+     59 fps. Against the lab's budget: the mean is under 4.0 ms at 1440×900 (the budget's cell is 1920×1080), "no frame over
+     8 ms" fails, as M4 found.
+     A VOL build exposes `window.__vol` (the renderer's hook) in production: acceptable for a preview, not a release.

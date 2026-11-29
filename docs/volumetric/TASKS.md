@@ -29,6 +29,7 @@ don't collide. The detail goes in `handoffs/<id>.md`.
 | **T17** Seed sweep, GT runner, tier consistency | GLM | M3 | `scripts/probe/lab-*.mts` + package scripts, BRIEF "Tools" (append) | inline (the conductor's prompt) |
 | **T18** Frame-time spikes, outline quality, budget | Claude Code | T15–T17 | `targets.ts`, `reproject.glsl.ts`, `tiers.ts`, `TIERS`/`GPU_TARGETS` in `types.ts`, frame loop in `renderer.ts`, `lab-gpu.mts` | inline |
 | **M4** Merge and review of T15–T18 | Claude Code | T15–T18 | everything volumetric (review fixes), BRIEF, DECISIONS | inline |
+| **I1** Home preview behind `NEXT_PUBLIC_SKY_VOL` | Claude Code | M4 | `next.config.ts` env, `SkyRenderer.tsx` (VOL branches), `backing-runner.ts` option, `home-layer.ts`, `cloud-layer.ts`, `from-weather.ts`, `home-view.ts`, `home-state.ts`, `home-backing.ts`, `RendererOptions.scene` / `setPaused`, `check-bundle.ts`, `home-vol.mts`, DECISIONS #303–#309 | inline |
 
 **Order.** T1, T2, T3 and T4 can run in parallel once T0 is merged. T5 needs T4, and T6 needs T3. M1 waits for all
 six. Then T7, then T8. T8 ends with status `needs-human`: the owner reviews the lab before anything reaches the home
@@ -1150,3 +1151,28 @@ sides 3–4% dark against the GT (the short light march + BSM, #298); lobes in d
 brightness (T16 kept CIE's physical limb; a brighter deck is an exposure/look call); stepped rims and mobile 4×4 blocks;
 B's ground truth (context loss, T15 Request 2); the model hash's coverage (#302); photos for the model error.
 <!-- /M4 -->
+
+<!-- I1 -->
+### I1: the volumetric clouds on the home page, behind `NEXT_PUBLIC_SKY_VOL`
+
+**Status:** done as a preview (2026-11-29, `vol/I1-home-preview`, worktree `../rp-I1`; not merged, not pushed).
+DECISIONS #303–#309. Hand-off: `handoffs/I1.md` (how to run, the mapping table, the layer order, the sun/arc decision,
+shots, GPU and scroll numbers, known gaps).
+
+**What it is.** A `NEXT_PUBLIC_SKY_VOL=1` build draws the home page's sky with the lab renderer (unchanged, layered
+output, tier auto = medium, `?tier=`), driven by `/api/sylhet` through `from-weather.ts` and the live sun; `?vol=0` is
+the existing sky in the same build. The sun and moon are the arc's, un-projected through a south-facing camera on the
+atmosphere's horizon (#305, #306). The particle layer keeps birds, planes, meteors and rain; the atmosphere, the flat
+clouds and lightning are off (#307). Backing gets one conservative cloud behind every loose text: chips everywhere by
+day (#308). A default build holds no volumetric code (`check:bundle`, #303).
+
+**Verify.** Default build: `pnpm typecheck && pnpm lint && pnpm test && pnpm build && pnpm check:bundle` (650 tests;
+10.6 / 34.7 kB; "sky volumetric: none"), `pnpm build:e2e && pnpm e2e:only` (70 passed). VOL build:
+`NEXT_PUBLIC_SKY_VOL=1 pnpm build && CHAT_MOCK=1 pnpm start -p 3022`, then `pnpm home:vol http://localhost:3022`
+(`.shots/home-vol/sheet-1440.jpg`, `sheet-375.jpg`, `gpu.json`). `NEXT_PUBLIC_SKY_VOL=1 pnpm check:bundle` reports
+the volumetric chunks (47.3 kB gzip) and fails on the renderer budget (35.4 / 35.0 kB) by design.
+
+**Open (owner).** Scene mode after scrolling shows a dark ground band under the cards (the fixed camera, #306; three
+options in the hand-off); blocky cloud edges at DPR 1 on medium; the deck's warm grey and 4×4 hatching; no lightning;
+the conservative backing; frames over 8 ms on desktop.
+<!-- /I1 -->
