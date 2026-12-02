@@ -12,7 +12,7 @@ import { contentSchema, type ContentInput } from "./content.schema";
 const GERALD = "Gerald (YC W21)";
 const GERALD_ROLE = "Fullstack AI Engineer";
 const GERALD_PERIOD = "[[Aug 2022 – end date]]";
-const REST_LINE = "Zero sets. Zero reps. Recover hard.";
+const REST_LINE = "Zero sets. 8–10k steps. Recover hard.";
 
 const raw = {
   profile: {
@@ -386,126 +386,294 @@ const raw = {
   ],
 
   lifts: {
-    intro: "I lift. I built Lift so logging a set takes one sentence. Current routines below.",
-    // Ported from the previous site's src/data/gym.ts (main @ 9fb4a5a). See docs/DECISIONS.md.
+    intro: "I lift. I built Lift so logging a set takes one sentence. Current 5-day heavy-anchor split below.",
+    // 5-day Heavy-Anchor split (PPL + Upper/Lower hybrid), v2.1.
     rules: [
-      "heavy lift first · compounds to RPE 8",
-      "top of the range every set → bump the load",
-      "+2.5 kg upper · +5 kg lower · +2 kg per db",
-      "db press holds 6-10 so a jump won’t drop below the floor",
-      "weak grip on rdls after two weeks → shrugs move to day 2",
-      "deload week 6 — half the sets, same weights",
-      "8–10k steps daily · floor of 5–6k on busy days",
+      "heavy anchor first · ramp warm-ups → 1 top set @RPE 9 → 2 back-offs at −10%, RPE 8–9",
+      "second compound: 3 sets @RPE 8–9 · isolation: last set to failure",
+      "rest: 3–4 min top sets · 2–3 min compounds · 60–90 s isolation · ~45 s between superset (⇄) halves",
+      "hit top of the rep range @RPE ≤ 9 → +2.5 kg upper · +5 kg lower",
+      "fatigue rule: anchor drops 2 sessions in a row → cut v2.1 added sets first, then drop to 1 back-off",
+      "spacing: never squat the day before deadlift · never press back-to-back · keep a mid-week rest day",
+      "finisher always after lifting: abs/calves first (~6 min), then incline walk (HR ~110–130, no handrails)",
+      "deload week 7 — −15% on anchors, 1 top set only, half the accessory sets",
+      "8–10k steps on rest days · optional stomach vacuum 3 x 20 s",
     ],
     routines: [
       {
-        id: "friday",
-        weekday: "Friday",
-        title: "Squat (Heavy)",
-        duration: "~85-90 min",
+        id: "monday",
+        weekday: "Monday",
+        title: "Upper (Heavy: OHP)",
+        duration: "~100–110 min",
         exercises: [
-          { name: "Barbell Back Squat", prescription: "3 x 5-7" },
           {
-            name: "Barbell Hip Thrust",
-            prescription: "3 x 8-10",
-            note: "start ~10% lighter than fresh — squats come first",
+            name: "Light Rope Face Pull",
+            prescription: "1-2 x 15",
+            note: "warm-up (not counted)",
           },
-          { name: "Incline DB Press", prescription: "3 x 8-10" },
-          { name: "Lat Pulldown", prescription: "3 x 8-10" },
-          { name: "DB Lateral Raise", prescription: "3 x 12-15" },
-          { name: "Rope Pushdown", prescription: "3 x 10-12" },
           {
-            name: "Decline Crunch",
-            prescription: "3 x 10-12",
-            note: "first cut if the session runs long",
+            name: "Standing Barbell OHP",
+            prescription: "1 x 4-6 · 2 x 6-8",
+            note: "anchor · top set @RPE 9, back-offs −10% @RPE 8–9",
           },
-          { name: "Cable Crunch", prescription: "3 x 12-15" },
-          { name: "Hanging Knee Raise", prescription: "3 x 15" },
-          { name: "Incline Walk", prescription: "10 min" },
+          {
+            name: "Chest-Supported T-Bar Row",
+            prescription: "4 x 6-10",
+            note: "heavy",
+          },
+          {
+            name: "Incline DB Press (30°)",
+            prescription: "4 x 8-12",
+            note: "v2.1 +1 set · cut first if fatigued",
+          },
+          {
+            name: "Wide-Grip Lat Pulldown",
+            prescription: "4 x 8-12",
+            note: "elbows to hips · v2.1 +1 set · cut first if fatigued",
+          },
+          {
+            name: "⇄ DB Lateral Raise",
+            prescription: "4 x 15-20",
+            note: "superset w/ face pull · myo-reps on last set · v2.1 +1 set · cut first if fatigued",
+          },
+          {
+            name: "⇄ Rope Face Pull",
+            prescription: "2 x 15-20",
+            note: "superset · pull to eyes, elbows high, hands back, 1 s hold · cut first if fatigued",
+          },
+          {
+            name: "⇄ EZ Curl",
+            prescription: "2 x 10-15",
+            note: "superset w/ rope pushdown",
+          },
+          {
+            name: "⇄ Rope Pushdown",
+            prescription: "2 x 10-15",
+            note: "superset",
+          },
+          {
+            name: "⇄ Ab Wheel",
+            prescription: "3 x 8-12",
+            note: "finisher (Abs A) · superset w/ cable crunch, 30–45 s rest",
+          },
+          {
+            name: "⇄ Cable Crunch",
+            prescription: "3 x 8-12",
+            note: "finisher (Abs A) · heavy, progress load",
+          },
+          {
+            name: "Incline Walk",
+            prescription: "15-20 min",
+            note: "finisher · 10–12% incline, 4.5–5.5 km/h · no handrails",
+          },
         ],
       },
       {
-        id: "saturday",
-        weekday: "Saturday",
-        title: "Bench (Heavy)",
-        duration: "~70 min",
-        exercises: [
-          { name: "Barbell Bench Press", prescription: "3 x 5-7" },
-          { name: "Wide-Grip Cable Row", prescription: "3 x 10-12" },
-          { name: "Straight-Arm Pulldown", prescription: "3 x 12-15" },
-          { name: "Seated Leg Curl", prescription: "3 x 10-12" },
-          { name: "Cable Lateral Raise", prescription: "3 x 12-15" },
-          { name: "Face Pull", prescription: "3 x 15" },
-          { name: "Hanging Leg Raise", prescription: "3 x 12-15" },
-          { name: "Incline Walk", prescription: "10 min" },
-        ],
-      },
-      {
-        id: "sunday",
-        weekday: "Sunday",
+        id: "tuesday",
+        weekday: "Tuesday",
         title: "Rest",
         rest: true,
         restLine: REST_LINE,
         exercises: [],
       },
       {
-        id: "monday",
-        weekday: "Monday",
-        title: "Pull-Up (Heavy)",
-        duration: "~70 min",
-        exercises: [
-          { name: "Weighted Pull-Up", prescription: "3 x 6-8" },
-          { name: "Machine Chest Press", prescription: "3 x 10-12" },
-          { name: "Leg Press", prescription: "3 x 10-12" },
-          { name: "DB Lateral Raise", prescription: "4 x 12-15" },
-          { name: "Incline DB Curl", prescription: "3 x 8-10" },
-          { name: "Side Plank", prescription: "3 x 30-45 sec /side" },
-          { name: "Incline Walk", prescription: "10 min" },
-        ],
-      },
-      {
-        id: "tuesday",
-        weekday: "Tuesday",
-        title: "OHP (Heavy)",
-        duration: "~70 min",
-        exercises: [
-          { name: "Seated DB Overhead Press", prescription: "3 x 6-10", note: "back supported" },
-          { name: "Chest-Supported Row", prescription: "3 x 8-10" },
-          { name: "DB Shrug", prescription: "3 x 12-15", note: "pause at the top · no rolling" },
-          { name: "Leg Extension", prescription: "3 x 10-12" },
-          { name: "Rear Delt Cable Flye", prescription: "3 x 15" },
-          { name: "Standing Calf Raise", prescription: "3 x 12-15" },
-          { name: "Overhead Cable Extension", prescription: "3 x 12-15" },
-          { name: "Incline Walk", prescription: "10 min" },
-        ],
-      },
-      {
         id: "wednesday",
         weekday: "Wednesday",
-        title: "RDL (Heavy)",
-        duration: "~75 min",
+        title: "Legs A (Heavy: Squat)",
+        duration: "~95–105 min",
         exercises: [
-          { name: "Romanian Deadlift", prescription: "3 x 8-10" },
           {
-            name: "Walking Lunge or Bulgarian Split Squat",
-            prescription: "3 x 10-12 /leg",
+            name: "Dead Bug + Hip-Flexor Stretch",
+            prescription: "2 x 8 /side · 45 s",
+            note: "warm-up / posture (not counted) · half-kneeling stretch",
           },
-          { name: "Single-Arm DB Row", prescription: "3 x 10-12" },
-          { name: "Cable Lateral Raise", prescription: "4 x 12-15" },
           {
-            name: "Incline DB Flye",
+            name: "Back Squat (High Bar)",
+            prescription: "1 x 4-6 · 2 x 6-8",
+            note: "anchor · top set @RPE 9, back-offs −10% @RPE 8–9",
+          },
+          {
+            name: "Bulgarian Split Squat",
+            prescription: "3 x 8-10 /side",
+          },
+          {
+            name: "Barbell Hip Thrust",
+            prescription: "3 x 8-12",
+            note: "1 s squeeze at the top",
+          },
+          {
+            name: "⇄ Leg Extension",
+            prescription: "2 x 12-15",
+            note: "superset w/ seated leg curl · 1 s squeeze · cut first if fatigued",
+          },
+          {
+            name: "⇄ Seated Leg Curl",
             prescription: "3 x 10-12",
-            note: "first cut if the session runs long",
+            note: "superset",
           },
-          { name: "Lying Leg Curl", prescription: "3 x 10-12" },
-          { name: "Seated Calf Raise", prescription: "3 x 12-15" },
-          { name: "Hammer Curl", prescription: "3 x 10-12" },
-          { name: "Incline Walk", prescription: "10 min" },
+          {
+            name: "Standing Calf Raise",
+            prescription: "4 x 8-12",
+            note: "finisher · 2 s pause at the bottom",
+          },
+          {
+            name: "Incline Walk",
+            prescription: "20 min",
+            note: "finisher · 5–8% incline, 4.5–5 km/h · flat or bike if legs stay heavy",
+          },
         ],
       },
       {
         id: "thursday",
         weekday: "Thursday",
+        title: "Pull (Heavy: Pull-Up)",
+        duration: "~95–105 min",
+        exercises: [
+          {
+            name: "Weighted Pull-Up",
+            prescription: "1 x 4-6 · 2 x 6-8",
+            note: "anchor · pronated or neutral · top set @RPE 9, back-offs −10% @RPE 8–9",
+          },
+          {
+            name: "Seal Row or Chest-Supported DB Row",
+            prescription: "3 x 6-10",
+            note: "chest-supported by default · spares lower back before deadlifts",
+          },
+          {
+            name: "Single-Arm Half-Kneeling Cable Pulldown",
+            prescription: "4 x 10-15 /side",
+            note: "v2.1 +1 set · cut first if fatigued",
+          },
+          {
+            name: "Straight-Arm Cable Pulldown",
+            prescription: "2 x 12-15",
+            note: "rope or bar · cut first if fatigued",
+          },
+          {
+            name: "⇄ Cable Y-Raise",
+            prescription: "4 x 12-20",
+            note: "superset w/ reverse pec-deck · v2.1 +1 set · cut first if fatigued",
+          },
+          {
+            name: "⇄ Reverse Pec-Deck",
+            prescription: "2 x 15-20",
+            note: "superset",
+          },
+          {
+            name: "Incline DB Curl",
+            prescription: "3 x 8-12",
+          },
+          {
+            name: "⇄ Weighted Decline Crunch",
+            prescription: "3 x 10-15",
+            note: "finisher (Abs B) · superset w/ Pallof press · heavy, progress load",
+          },
+          {
+            name: "⇄ Pallof Press",
+            prescription: "3 x 10 /side",
+            note: "finisher (Abs B) · superset · no hanging work (grip is tired)",
+          },
+          {
+            name: "Incline Walk",
+            prescription: "15-20 min",
+            note: "finisher · 10–12% incline, 4.5–5.5 km/h · no handrails",
+          },
+        ],
+      },
+      {
+        id: "friday",
+        weekday: "Friday",
+        title: "Push (Heavy: Incline Press)",
+        duration: "~95–100 min",
+        exercises: [
+          {
+            name: "Light Rope Face Pull",
+            prescription: "1-2 x 15",
+            note: "warm-up (not counted)",
+          },
+          {
+            name: "Incline Barbell Press (30°)",
+            prescription: "1 x 4-6 · 2 x 6-8",
+            note: "anchor · top set @RPE 9, back-offs −10% @RPE 8–9",
+          },
+          {
+            name: "Weighted Dips",
+            prescription: "4 x 6-10",
+            note: "lean forward · v2.1 +1 set · cut first if fatigued",
+          },
+          {
+            name: "Low-to-High Cable Fly",
+            prescription: "4 x 12-15",
+            note: "v2.1 +1 set · cut first if fatigued",
+          },
+          {
+            name: "⇄ Cable Lateral Raise",
+            prescription: "4 x 12-20",
+            note: "superset w/ overhead extension · behind the body",
+          },
+          {
+            name: "⇄ Overhead Cable Triceps Extension",
+            prescription: "3 x 10-15",
+            note: "superset",
+          },
+          {
+            name: "⇄ Hanging Leg Raise",
+            prescription: "3 x 10-15",
+            note: "finisher (Abs C) · superset w/ side plank · grip is fresh",
+          },
+          {
+            name: "⇄ Side Plank",
+            prescription: "3 x 30-45 s /side",
+            note: "finisher (Abs C) · superset",
+          },
+          {
+            name: "Incline Walk",
+            prescription: "15-20 min",
+            note: "finisher · 10–12% incline, 4.5–5.5 km/h · no handrails",
+          },
+        ],
+      },
+      {
+        id: "saturday",
+        weekday: "Saturday",
+        title: "Legs B (Heavy: Deadlift)",
+        duration: "~95–105 min",
+        exercises: [
+          {
+            name: "Deadlift",
+            prescription: "1 x 3-5 · 2 x 5",
+            note: "anchor · conventional or trap bar · top set @RPE 9, back-offs −10–15%",
+          },
+          {
+            name: "Hack Squat or Leg Press",
+            prescription: "4 x 8-12",
+            note: "feet low · v2.1 +1 set · cut first if fatigued",
+          },
+          {
+            name: "⇄ Lying Leg Curl",
+            prescription: "3 x 10-15",
+            note: "superset w/ leg extension",
+          },
+          {
+            name: "⇄ Leg Extension",
+            prescription: "2 x 12-15",
+            note: "superset · 1 s squeeze",
+          },
+          {
+            name: "Seated or Standing Calf Raise",
+            prescription: "4 x 10-15",
+            note: "finisher",
+          },
+          {
+            name: "Incline Walk",
+            prescription: "20 min",
+            note: "finisher · 5–8% incline, 4.5–5 km/h · flat or bike if legs stay heavy",
+          },
+        ],
+      },
+      {
+        id: "sunday",
+        weekday: "Sunday",
         title: "Rest",
         rest: true,
         restLine: REST_LINE,
