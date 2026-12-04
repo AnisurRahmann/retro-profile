@@ -1,6 +1,6 @@
 # arshakil.com — "Talk to my agent"
 
-Next.js 16 (App Router, Turbopack), TypeScript strict, Tailwind 4, pnpm. Branch: `redesign/talk-to-my-agent`. Never touch `main`.
+Next.js 16 (App Router, Turbopack), TypeScript strict, Tailwind 4, pnpm. Branch: `feat/weather-v6` (PR #8). Volumetric task branches start from it and merge back into it. Never touch `main`.
 
 ## Commands
 

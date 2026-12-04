@@ -14,4 +14,7 @@ playwright-report
 .DS_Store
 .vercel
 .next-e2e
+.next-dev
+.next-*/
 .scratch/
+docs/volumetric/refs/*.jp*g

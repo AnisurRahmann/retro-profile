@@ -6,6 +6,9 @@
  *   first-paint gradient's takeover, the clock and the label.
  * - Idle-loaded renderer ≤ 26 kB gzip: the chunks of the dynamic import in SkyMount (react-loadable manifest).
  * Both exclude suncalc (and React/Next, which live in the framework chunks).
+ * - I1 (DECISIONS #303): a default build holds no volumetric home code. It fails if the home layer's marker
+ *   (VOL_HOME_MARKER, src/components/sky/volumetric/home-layer.ts) is in any client chunk, or a volumetric renderer
+ *   marker is in a chunk any page but the lab loads. A NEXT_PUBLIC_SKY_VOL=1 build only reports the volumetric chunks.
  *
  * Attribution: each Turbopack chunk is evaluated in a sandbox to recover its modules (id → factory source); the
  * client reference manifests name the entry modules; edges are the factories' e.r()/e.i() calls. A module counts
@@ -19,7 +22,7 @@ import vm from "node:vm";
 import zlib from "node:zlib";
 
 const NEXT = process.env.NEXT_DIST_DIR ?? ".next";
-const BUDGET = { upfront: 13_000, idle: 26_000 };
+const BUDGET = { upfront: 13_000, idle: 35_000 };
 /** suncalc itself (its UMD factory defines the API), not the modules that call it. */
 const SUNCALC = /getMoonIllumination\s*=\s*function/;
 
@@ -72,7 +75,10 @@ walk(path.join(NEXT, "server", "app"));
 const sky = new Set<number>();
 const other = new Set<number>();
 const chunks = new Set<string>();
+/** I1: chunks a page other than /lab/* loads. */
+const siteChunks = new Set<string>();
 for (const f of manifests) {
+  const lab = f.split(path.sep).includes("lab");
   const ctx: Record<string, unknown> = {};
   ctx.globalThis = ctx;
   ctx.self = ctx;
@@ -80,7 +86,10 @@ for (const f of manifests) {
   for (const m of Object.values(ctx.__RSC_MANIFEST as Record<string, { clientModules: Record<string, { id: number; chunks: string[] }> }>)) {
     for (const [key, v] of Object.entries(m.clientModules)) {
       (key.includes("/src/components/sky/") ? sky : other).add(Number(v.id));
-      v.chunks.forEach((c) => chunks.add(c));
+      v.chunks.forEach((c) => {
+        chunks.add(c);
+        if (!lab) siteChunks.add(c);
+      });
     }
   }
 }
@@ -114,6 +123,35 @@ if ([...modules.values()].some((m) => m.src.includes("__sky"))) {
   console.error("check:bundle: the e2e hooks (window.__sky) are in a production bundle (next.config.ts env)");
   process.exit(1);
 }
+// I1: the volumetric home preview (NEXT_PUBLIC_SKY_VOL=1) must not reach a default build.
+const VOL_BUILD = process.env.NEXT_PUBLIC_SKY_VOL === "1";
+/** home-layer.ts's VOL_HOME_MARKER: only the home preview holds it (the lab doesn't import home-layer.ts). */
+const VOL_HOME_MARKER = "sky-vol-home";
+/** Strings only the volumetric renderer holds: renderer.ts's log line and the GLSL header's define (assemble.ts). */
+const VOL_MARKERS = ["[vol] tier", "VOL_EARTH_R"];
+const chunkDir = path.join(NEXT, "static", "chunks");
+const jsFiles = (dir: string): string[] =>
+  fs.existsSync(dir)
+    ? fs.readdirSync(dir, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? jsFiles(path.join(dir, e.name)) : e.name.endsWith(".js") ? [path.join(dir, e.name)] : []))
+    : [];
+const allJs = jsFiles(chunkDir).map((f) => ({ f, code: fs.readFileSync(f, "utf8") }));
+const homeVol = allJs.filter((c) => c.code.includes(VOL_HOME_MARKER));
+build.rootMainFiles.forEach((c) => siteChunks.add(c));
+idleFiles.forEach((c) => siteChunks.add(c));
+const siteVol = [...siteChunks].filter((rel) => {
+  const file = path.join(NEXT, rel.replace(/^\/?_next\//, ""));
+  return fs.existsSync(file) && VOL_MARKERS.some((m) => fs.readFileSync(file, "utf8").includes(m));
+});
+if (VOL_BUILD) {
+  const volFiles = allJs.filter((c) => c.code.includes(VOL_HOME_MARKER) || VOL_MARKERS.some((m) => c.code.includes(m)));
+  const gz = zlib.gzipSync(volFiles.map((c) => c.code).join("\n"), { level: 9 }).length;
+  console.log(`sky volumetric (VOL build, loaded after the renderer): ${kb(gz)} gzip in ${volFiles.length} chunk(s): ${volFiles.map((c) => path.relative(NEXT, c.f)).join(", ")}`);
+} else if (homeVol.length || siteVol.length) {
+  console.error(
+    `check:bundle: volumetric code in a default build (NEXT_PUBLIC_SKY_VOL unset): ${[...homeVol.map((c) => path.relative(NEXT, c.f)), ...siteVol].join(", ")}`,
+  );
+  process.exit(1);
+} else console.log("sky volumetric: none in this default build");
 if (fails.length) {
   console.error(`check:bundle: over budget: ${fails.join(", ")}`);
   process.exit(1);

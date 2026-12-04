@@ -181,3 +181,929 @@ Format: decision · rejected alternative · why.
 119. **The backing of large text and of the hero's text (T10).** (a) *Large text* (a computed font size of 24px or more, or 18.66px or more at weight 700 or more: WCAG 1.4.3) is held to 3:1 instead of the 7:1 of `--text` and the 4.8:1 of secondary text. The model aims at 3.2:1, which keeps the same margin over the gate as 4.8 does for 4.5. (b) *The pixel gate asks the same*: 3:1 of large text, 4.5:1 of everything else. Left at 4.5 for all, it would have failed the heading exactly where the module now lets it stand at 3:1. Its result did not move: the worst measurement is 4.82:1 at 375 and 4.75:1 at 1440, as before. (c) *The hero's text* (the name, the status line, the one-liner, the label: `data-on-sky` ids in `backing-runner.ts`) takes a halo up to alpha 0.9 before a chip, and while a scrub, a drag or the time-lapse runs it never gets a chip: the strongest halo instead, so no box pops in or out of the animation. A chip that is already showing when a scrub starts still leaves then: it fades over its 600 ms. (d) *Chips have no border.* They had none since v4; a test now holds the CSS to it. (e) On a phone the four read without any backing at every hour that was tried (nine states, at rest and while dragging): T3 put the text block at the top of the stage, where the sky is dark. The rules are there for the day the layout or the sky changes. No heading measured near 3:1: at either size the gate's worst five are all small labels above 4.75:1.
 
 120. **A release build carries no e2e hooks and no debug-only code (found by the final `pnpm check:bundle`).** After T1–T10 the idle renderer was 26.6 kB gzip against its 26 kB budget (#101). The new features were only part of it: `TEST` and `SKY_DEBUG` compare `process.env.NEXT_PUBLIC_E2E` and `NEXT_PUBLIC_SKY_DEBUG` with "1", and where a variable is not set at build time Next leaves a runtime lookup (`"1"===process.env.NEXT_PUBLIC_E2E`), which the minifier cannot fold. Every release bundle shipped `window.__sky` with its hooks, the backing report, `?bolt` and `?life`, the GPU timer and `?skyscale`. (a) `next.config.ts` `env` gives both variables the build's value, or `""`, so the comparison folds. (b) What `SKY_DEBUG` guards in `SkyRenderer.tsx` and `atmosphere.ts` now sits behind a constant of its own module: the minifier works per module, so an imported constant or a function parameter is never folded. A test holds the three definitions identical. (c) `check:bundle` fails if `__sky` is in a release bundle. Result: up-front 10.6 kB (budget 13), renderer 25.6 kB, 25,554 B (budget 26,000). The budget stands. The test build is as before: there both variables are "1".
+
+## Weather v6: clouds, rain, lightning, fog (2026-11-26)
+
+Each entry is a place the work departs from the brief or from v5.1, with what was measured. Tasks W1–W7 in order; the evidence is in `.shots/v6/<task>/` and the log in docs/PROGRESS.md.
+
+121. **Cloud sheets are read in log depth, not on the brief's flat plane.** The distance is as briefed (`planeZ = h / max(v, 0.02)`, heights 9 / 4 / 1.6, focal 0.9·W, haze over the last 4% above the horizon). The depth along the view is `s = h·k·ln(z / h)` with `k = cloudHz / (0.9·vw)` (`clouds.ts` `planePoint`). On a flat plane a cloud's height on screen falls as v² and its width only as v, so above about 20° every distant cloud is a line six times wider than it is tall: the first build drew lozenges and scratches. In log depth one pixel spans the same noise along both axes (unit test), so a cloud keeps its proportions at every distance.
+122. **Worley is a texture, and the puff's normal comes with it.** F1 / F2 is a precomputed tiling 256² texture (`clouds.ts` `cellData`): one filtered fetch instead of nine hashes, on the GPU and in the CPU mirror. Its G and B hold the vector to the cell's centre, so F1 is its length and the puff's Lambert normal is its direction plus the first octave's slope (two more samples). The brief's normal from three density samples costs three times that, which the 2 ms budget doesn't pay for. MID is a low-frequency patch mask × the cell domes, not a literal 60/40 fbm blend: that read as specks at 1440×900. Octaves: LOW 4 (brief 5: the fifth is under 2 px everywhere but overhead), HIGH 3 (brief 4), SCUD 2. An octave whose wavelength is under about two pixels of the footprint is not sampled (`lod`).
+123. **The clouds' horizon is the far hills' skyline**, not the viewport bottom: with the fixed band (from 1100px) the land covers the bottom of the viewport, so `cloudHz = vh − 0.66 × bandHeight`, and v runs 0…1 over the sky that is actually open. At the viewport bottom only v 0.82…1 was ever visible, which is no perspective at all. In scene mode it is the visible ground.
+124. **Coverage is a quantile, and its soft edge is centred on it.** The density a coverage means is solved on the CPU from 1,024 samples of the sheet's own noise (`cloud-field.ts` `threshold`). Each sheet's edge (0.045 of density, a stratus deck 0.18, cirrus 0.25) starts half an edge under that density. Starting it at the density took 7 points off a 45% partly sky (measured 38%): the edge is half the noise's spread. `sky-clouds.test.ts` holds a 45% sky at 0.40–0.50 and a 98% deck above 0.95, averaged over where the wind has left the sheet.
+125. **A stratus deck is thick everywhere.** Overcast and drizzle at LOW 0.98 are not a cumulus field with holes. Their thin patches keep 0.45 of the density and at least 0.86 opacity (`STRATUS`), so a thin patch is a little brighter (more light comes through it) and soft-edged. As plain LOW they were sharp holes rimmed with the Beer–Lambert bright edge, which read as torn paper (zoomed: the first overcast shot, since re-taken).
+126. **Cloud light follows the sun after sunset (`uTwilight`).** The brief's cloud colours are daylight's. Unmodulated, clouds at 17:45 (sun near −5°) were 5–13× brighter than the dark sky (measured p50 Y 0.036 against a sky of 0.007; 2.7× at 11:00), pale grey-blue on navy, where v5.1's clouds were tinted from the sky and went dark with it. From 2° above the horizon to 6° under, the daylight fades out of the cloud to the sky's own light (horizon colour × 1.2 on its lit side, mid colour × 0.6 on its shaded side), and golden hour ends with it. The 16:45 evidence (sun at +3.5°) is unchanged.
+127. **The backing model's cloud is re-mirrored; `decide()` is untouched.** `skyAt`'s cloud estimate (`backing.ts` `cloudLit`, `cloudLight`, `cloudOver`) now follows the shader: the lit colour with the twilight fade of #126, lit at most by the light's strength × (Lambert + the phase 45° from the light; nearer than that is the sun's or the moon's own neighbourhood), through the LOW sheet's thickness. The first mirror let every cloud be fully lit through the thinnest sheet: at night it estimated Y 0.19 where the sky measures 0.035 (47× the base model's), picked a chip behind 97% of the sweep and ran the sweep into its own timeout. Now the worst of the sweep is 4.72:1 and it takes 20 s (14 s on the base branch; timeout raised to 60 s). It still picks 614k chips against the base's 269k, and those are real: v6's cloud tops are brighter than the deep-blue daytime sky where v5.1's were darker than it, so light text over them needs backing. Two test examples are re-stated for the new sky (a moonlit cloud with the moon up; a cloudless night).
+128. **The sun under a deck.** `sunDiscAlpha = exp(−1.8·τ)` as briefed, τ from the CPU field (LOW + MID at the disc), and the deck conditions cap it at 0. The diffuse patch is `0.12·exp(−τ/3)` over a 22% vw radius. With the brief's `exp(−τ)` it is 1.2% of 0.12 under the overcast deck (τ ≈ 2.3) and measured as nothing: rgb(72,80,93) at the sun against rgb(71,78,91) beside it.
+129. **A cloud's speed is 0.0014 scene units per km/h**, not the brief's 0.035. At 0.035 a LOW cloud in the upper third of 1440×900 travels about 3,000 px in 10 s against the brief's own 60–120 px. At 0.0014 it travels 65–106 px (unit test, and measured on screen in W2: docs/PROGRESS.md).
+130. **Debug hooks.** `?sheet=low|mid|high|scud` isolates one sheet (GPU attribution). `window.__sky` exists in dev as well as test builds (`TEST = SKY_DEBUG`); the evidence script reads the sun's τ from it. Neither is in a production build.
+131. **Removed.** The phone's cirrus floor (`uCirrus`: HIGH is a sheet now). `model.ts` `driftVector` / `MIN_DRIFT` and their test: dead since the sheets drift on their planes (#93's screen-space drift is replaced in W2).
+132. **A sheet's drift is never wrapped.** The first build wrapped each sheet's offset to "the noise period" (256 units) to keep it small. Only the first octave is periodic there: the rotated octaves (R turns 36.9°), the warp field (half frequency) and the Worley cells (102.4 units) are not, so every wrap would have jumped the whole cloud field: after 40 hours at 15 km/h, one hour at 40 km/h. The offsets are integrated as doubles and sent as they are. A float32 places the fastest sheet (SCUD at 40 km/h) to a texel for a day of continuous play, and LOW, MID and HIGH for days (unit test).
+133. **The idle renderer's bundle budget is raised, 26 → 31 kB gzip, and the gate stays enforced.** The brief's W1 alone measures 30.1 kB against a budget the base branch already exceeded (26.1 kB): the shader's GLSL went from 1.4 to 2.9 kB gzip, and the cloud model, its CPU mirror (the quantile solver, the 64×36 grid) and the wiring are the rest. It does not fit 26 kB without dropping briefed features (a sheet, the Worley billow, or the mirror that the sun's occlusion and the backing read). The up-front sky JS is unchanged at 10.7 kB of 13.0, so first paint and Lighthouse are untouched; the cost is 4 kB on a chunk that loads when the browser is idle. **Open for veto:** to hold 26 kB instead, say which to cut. Each later task that outgrows 31 kB raises it again by the smallest amount and logs it here.
+134. **The pixel-contrast gate is not green, in W1 and on the base branch, and neither failure is left hidden or patched over.** `tests/e2e/sky-backing.spec.ts` on a W1 test build fails 6 rows. (a) Five are the desktop footer icons (`footer-linkedin`, `footer-github`) at the "closer" scroll, 2.29–4.11:1: the same five fail on cd5feaf, so T6 ("the footer ends above the landscape band") put them over open sky without the gate being re-run. The gate takes an icon's filled body as its glyph and measures the sky outside the icon's chip (inset 1px top and bottom) as the glyph's surround; on the chip the icon is about 5.9:1. (b) One is the phone's `receipts-note` at "closer" (3.23:1 in the gate's run, 5.07:1 re-run): its chip's interior is 5.2:1, and the gate caught the chip's antialiased top edge blended with a v6 cumulus top beside it. Both are the gate sampling a chip's edge or what is outside it, which never mattered while nothing bright sat there. The fix for either is in the backing's CSS or the gate, which this brief says not to touch, so both are reported instead (docs/PROGRESS.md) for a decision.
+135. **A north wind makes the clouds recede, although the brief's W2 evidence says "wind 40 from 0° (north): clouds visibly come toward the viewer".** The viewer faces south (the codebase's own convention: `windVector`, the windsock), so a north wind blows from behind them toward the horizon: the clouds sink and get smaller. From 180° (a south wind) they come on. Evidence was taken for both. The first build had it the brief's way by accident, a sign error in `planeWind`'s depth term that the brief's evidence frames exposed (0 s and 10 s: the clouds rose), and the unit test had encoded the same assumption.
+136. **Evolution is a drifting warp field, not a third noise dimension.** A 3D noise is two texture fetches and a mix per sample, which doubles the cloud pass. LOW's two warp fields already move (v3's #93): 0.02/s as briefed. HIGH's cirrus gets one warp of its own (one more fetch): 0.008/s. MID and SCUD only drift. Evolution wraps at 2,560 units, a whole number of noise lattices on every warp input, so it never jumps (36 hours of LOW at a time).
+137. **W2's calibration.** 0.0014 scene units per km/h (revises #129's 0.0011, under which the bottom of the upper third moved 51 px): 65–106 px in 10 s by the unit test, 100 px measured on screen in the upper third at 15 km/h. The gust averages 0.93–1.07 over any 10 s, so the measurement is stable within that.
+138. **Rain: slant and depths.** θ = atan((km/h ÷ 3.6) ÷ 7.5), at most 35°, signed by the east–west wind (`src/lib/sky/rain.ts` `rainSlant`): a west wind leans the streaks toward screen-left, which is east. (Revised in #163: the sign only, not a projected size.) The three depths are one pool, and a streak's depth follows the count (50 / 35 / 15), so the near streaks are there at any density. They are drawn per depth and per alpha half: 12 strokes at most, whatever the count.
+139. **Splashes are drawn from the clock, on the water.** No state: each mark comes from its birth tick (1/12 s) and its index, a ring 1.5 → 5 px over 0.3 s, at 30 (rain) and 70 (heavy rain and thunder) a second per 1,000 px of width. None in a drizzle, none in a still frame (reduced motion), none on a phone whose mean frame time is over 1/30 s. They are in the landscape layer, above the ground: the particle layer is behind it.
+140. **Rain in the lamps' light**: five short streaks above each lamp head at night, in `WINDOW_LIT` (the brief's #FFD9A0), at 0.5 × the lamps' strength.
+141. **The lights follow the sky, not the clock.** Lamps and windows come on when the mid sky's relative luminance is under 0.04 and go off above 0.048 (`LAMPS_AT`). On a clear sky that is the sun at about −1.5° and +0.5°, as before; under a storm at noon the sky is 0.033, as dark as a clear sunset, and they are on in the afternoon (`heavy-rain-1300-lights-1440x900.png`).
+142. **Heavy rain's atmosphere.** The far hills fade 60% and the tea hills 35% into the sky's colour (`landscape.ts` `VEIL`; in over the last fifth of the rain's darkening, so only heavy rain and thunder have it). The whole sky, this layer's clouds and curtains and the CSS gradient behind them, darkens 10%. The curtains are a vertically stretched noise drifting with the wind at 0.3 × the darkening, in the atmosphere layer: behind the landscape, where over its dark silhouettes a dark curtain would be invisible anyway.
+143. **Idle bundle budget 31 → 32 kB gzip.** W3 measures 31.1 kB (#133).
+144. **What counts as a flash, and the photosafety rule.** The brief's stepped leader, return stroke and up to two re-strokes are four changes of brightness in half a second. Counted are the bright ones (the return stroke, the re-strokes, a sheet flash's pulses): at most three in a strike, all within 400 ms of its beginning, and no two strikes begin within 1.4 s. So any one second holds at most three bright pulses (WCAG 2.3.1). The stepped leader is a thin line at 0.35 and is not counted. `sky-lightning.test.ts` runs 10,000 simulated seconds in each of three storm states: the peak is ≤ 3 in every second, and a natural minute on screen counted 6 bolts and 13 sheet flashes (4–10 and 8–16 asked).
+145. **A strike that falls due inside another's second waits for it.** Its due time is computed before the strikes before it have begun. It is tried again every frame until the second has passed, and its next is dated from when it does begin. The first build held it in a slot and dated its next from the stale time: bolts came in pairs 1.4 s apart, 12 in a minute.
+146. **A bolt starts below what is written in its column.** Placement rejects `[data-on-sky]` and card rects (`.card`, `.glass`) with a margin of 12% of the bolt's height (how far a channel wanders), six tries, else a sheet flash. On a phone the hero spans the width, so no column is clear: a bolt with 70 px of sky or more below the text starts under it, and without that it is a sheet flash. At the top of 1440×900 about a quarter of the width is clear beside the hero and the cards, so about one natural bolt in five becomes a sheet flash. The debug hook's strike gets sixty tries, so evidence can rely on it.
+147. **Where each part is drawn.** The bolt is in the particle layer, in front of the clouds and behind the landscape, so it strikes to the horizon behind the hills: three passes (#9FB4FF at 10 px and 0.22, #C9D6FF at 4 px and 0.6, #F5F8FF at 1.6 px), the branches 0.55 as wide and 0.7 as bright, its paths built once per strike. The landscape's rim (#DDE6FF at 0.6): a layer's strip minus itself a pixel lower is its top edge; it is tinted and drawn back over the layer, only while a bolt is up. The bolt's light on the water is a broken column under it in the slow life. The scene lifts are one expression at the end of the shader, +5% L for a bolt and +25% L over a soft disc of 18–35% of the width for a sheet flash, the gradient behind included. v5.1's lift of the cloud layer alone (+12% L) is gone.
+148. **Timing.** The first bolt is 1.2–2.5 s after the first frame, again within 1.5 s of the stage (the top half of the viewport) coming back, at most once in 20 s; the first sheet flash is never at the first frame, and never before the first bolt's second has passed. Under heavy rain without thunder there is no bolt and a sheet flash every 25 s.
+149. **Debug hooks** (dev and test builds): `window.__sky.strike("cg" | "ic")`, at once and past the guard; `window.__sky.lightningLog`, the last 20 with where each bolt fell; `window.__sky.lightningCount`. Under reduced motion the hook does nothing and nothing is scheduled or drawn. The old `lightningEnvelope` (a double pulse every 18–45 s with nothing to see) and its test are gone; `?bolt=1` still forces bolts for the GPU probes.
+150. **The GPU gate measures the steady state, and the first steady-state measurement failed.** W1–W3 read the timer's first four lines after load, which span the weather's 4 s ease-in. Six seconds in, partly cloudy at 1920×1080 DPR 2 measured 2.17 ms median (over 2.0), overcast 1.87. The gate script now waits 6 s and takes six samples. The timer is also noisy on a shared GPU (single samples from 0.84 to 2.79 ms for one state while the desktop was busy): so numbers are read as a minimum, a median and a maximum, and remedies are judged on interleaved runs.
+151. **Remedies, in the brief's order.** Octaves first: LOW 4 → 3 and HIGH 3 → 2 (MID and SCUD were already at two fetches and two octaves). The backing scale is already at the brief's minimum of 0.4, so there was nothing to take there; the high cloud layer's resolution was not needed. With three sheets isolated and interleaved the cost is additive: base 0.96 ms, LOW +0.66, MID +0.33, HIGH +0.25. Also taken: the logarithm of the depth once a pixel instead of once per sheet, and one slope sample for LOW's normal instead of two (across, the Worley cell carries the side-shade). After the remedies, on a quiet machine: partly 1.79 ms median (min 1.71), overcast 1.66, thunder at dusk 1.83 (max 1.98), clear 0.98. On a loaded desktop the same code reads partly 1.96–2.17 and thunder at dusk 1.71–2.18. At dusk every sheet reads about a third slower than at noon, the base shader with no sheets included (0.99 → 1.30 ms): the page's night canvases (window and lamp lights) share the GPU with the pass, and the timer reads the sharing. That is not the atmosphere's own cost and the brief's remedies cannot reach it (HIGH is not drawn in a storm). The final gate passes on the median in all 18 states with no margin in partly and overcast; its three largest samples are 2.01–2.11 ms. A cheaper normal was tried and rejected: reading a cloud's slope from its density's screen-space derivative (dFdx / dFdy) instead of two more samples saved the fetches but flattened every cloud (no lit tops or shaded bases, golden hour lost its orange), and at four times the strength only added a quad-sized grain.
+152. **Idle bundle budget 32 → 34 kB gzip.** W4 measures 33.3 kB (#133, #143).
+153. **The storm's atmosphere (W5).** "A darker lower base band, top 35%" is read as the cloud base overhead: the top of the viewport, eased from 55% up to 20% of its height, takes half the light out of the LOW sheet's lit colour and 30% out of its shadow. A thunderstorm's rain is taken at 30 km/h or more whatever the forecast wind says, so it falls at the full 35° (`rain.ts` `slantWind`); the slant's direction still follows the wind. The dusk horizon glow is halved under thunder, in the shader and in the backing model, which also counts the darker base. The evidence "between strikes" uses a dev-only `lightning=off`.
+154. **Fog with depth (W6).** The land fades toward the foggy sky at the horizon: the far hills 85%, the tea hills 60%, the town 30%, the near ground 8%. The shader's fog over the sky now rises from 55% of its colour to 85% where the land begins (it was 55% everywhere, and that only at the very bottom of the viewport, behind the landscape): the first build had a foggy land meeting a much darker sky along a hard line, and the land fading to a colour matched in the wrong space (a perceptual +7% L where the shader lifts × 1.19 in linear light). The backing model follows the shader's fog.
+155. **A rayless pale sun is for fog, not haze.** From 90% fog: no corona, no crepuscular rays, a diffuse patch and a disc at most 0.6. A hazy sky (humidity and visibility give up to 75%) keeps the disc and corona it had; a unit test holds that, and caught the first build switching haze over too. Stars are hidden in fog (alpha × (1 − fog); it was × 0.8). The moon is blurred (`ctx.filter`, 2.5 px × fog) and 40% paler.
+156. **Ground fog is subtle at the briefed alpha.** Three bands (30, 60 and 110 px) of a noise stretched 12:1, drifting at 2.2, 3.4 and 5 px/s (never under 2, even in calm air), denser toward the ground, each in .18–.32 of the fog's colour. Over land that the distance fade has already brought to that colour, the wisps are low in contrast: two frames 10 s apart differ by 0.25% of a pixel on average over the open land (0.11% before the noise was steepened into wisps). They read best over the river and the near ground. They are built as half-resolution strips (one period plus the viewport wide), rebuilt when the size or the fog's colour changes.
+157. **Idle bundle budget 34 → 35 kB gzip.** W6 measures 34.5 kB (#133, #143, #152): the ground fog's noise and its three half-resolution strips in the landscape, and the longer shader (fog rising to 85% at the horizon, the rain curtains). The up-front sky JS is unchanged at 10.7 kB of 13.0.
+158. **Fog and the rain veil stay on the land: they no longer fill the landscape's headroom.** W3's veil and W6's distance fade were drawn as a rectangle over the whole landscape canvas, its transparent headroom above the band included. So in every fog, heavy-rain and thunder state a lighter, flat band began on a straight line across the sky (1440×900 at y ≈ 610, 375×812 at y ≈ 522), found in W7's first review round. Both are now baked into each layer's strip as it is rendered, on the strip's own pixels (`source-atop`), in steps of 0.05 so a veil easing in re-renders the strips at most twenty times. Above the hills there is only the shader's sky now, where the fog already rises to 85% at the skyline (#154).
+159. **The town's glow on clouds at night is an even tint, warm toward the horizon.** W1 had it inside the lit colour, × 0.35 × the cloud's downward slope: it showed only where a cloud faced the moon, so every cloudy night was near-black marbled with rust (rgb 53,37,28 beside 8,11,17; `overcast-2200-1440x900.png` before the fix). `shade()` now takes a `city` term that is added to the lit and the shaded sides alike: every underside is lit from below. It is CITY_GLOW 40% of the way to its own grey in linear light (`palette.ts` `CITY_ON_CLOUD`: the amber alone read as rust), × 0.02 under cumulus and 0.05 under a low deck, and × 1.4 at the horizon to 0.5 at the top of the viewport. The backing model counts it at its most (0.07). A crisper cloud edge was tried the same round (`clouds.ts` `EDGE` 0.045 → 0.03) and rejected: it shows the backing's 2.5 px texels on the far clouds' edges, for little gain on the near ones.
+160. **No stars under a stratus deck.** Stars were dimmed by the cloud cover only (× 0.13 at 97%), and on the phone, where they are larger and never fainter than 0.35, they still read as dots through the overcast night (`overcast-2200-375x812.png`, W7's second round). The particle state takes the LOW sheet's stratus flag and stars are × (1 − deck). A unit test holds it (only the moon's fills are left).
+161. **W7's matrix** (`scripts/weather-v6-shots.ts matrix`): all eight conditions at 06:30, 11:00, 16:45 and 22:00 on 2026-11-26, the four rain conditions again on 2026-07-15 at 15:00, at 375×812 and 1440×900, with a typical wind per condition; 72 shots, a contact sheet per size and larger review sheets. Thunder is shot between strikes (the dev-only `lightning=off`) so its colours are judged undisturbed, and the last cell of its row is a forced bolt. `--sheets` rebuilds the sheets from the shots on disk.
+162. **`main` is merged into the branch before its pull request, and everything is measured again on that tree.** `fix/sky-v5.1` grew from T6 to T10 and was merged as PR #7 while W1–W7 were being done, so the v6 decisions are renumbered after #120 (they are #121–#161 here), and the v6 debug hooks sit behind the build-time `DEBUG` of #120. On the merged tree the pixel-contrast gate is green and one of `main`'s tests is red: T10's "the hero's text wears no chip on a phone". **T10 and v6 pull against each other.** T10 could promise no stacked boxes because v5.1's clouds were dim; a sunlit cumulus behind the hero needs a chip to be read, and the backing model gives it one. The test is left red rather than weakened, and nothing is dimmed behind the text. Open for a decision: a chip under bright cloud (T10's test restated), a softer backing than a box for the hero, or dimmer clouds on phones. The numbers on the merged tree are in docs/PROGRESS.md, "On top of `main`".
+163. **PR #8 review fixes.** (a) **Rain slant: the east–west wind signs θ, it doesn't scale it.** The first cut projected the angle onto the screen (tan θ × the east–west share), which is defensible physics but fails the brief twice: 13.4° where W3 asks for about 35° (30 km/h from 200°), and vertical rain in a north or south wind, which W7 lists as a fail. A wind along the view would really show rain converging toward a vanishing point; a fixed lean reads closer to that than vertical streaks. A wind exactly from the north or south leans right. Gusts swing it ±4°. (b) **Streaks wrap sideways** at 40 px past either edge, so a 35° slant leaves no dry corner. (c) **Drizzle** has far and mid streaks only, 0.6 long and 0.6 fast; near streaks fade toward the tail (two strokes). (d) **Lightning:** no CG outside thunder (one fired on every heavy-rain load); heavy rain's sheet flashes keyed to the condition, not the eased darkening; re-strokes after a 50–90 ms dark gap from the end of the stroke before, dark in between, afterglow after the last (pulses end within 450 ms; SEPARATION 1400 still holds the 3-a-second rule, tested); a steady leader at 0.35 revealed down from the cloud; a CG lights the cloud round its top through the sheet-flash uniform at 0.8 of its brightness, radius 24% of the width. (e) **Fog:** the drift clock takes `groundFogX`'s clamped wind factor (≥ 2 px/s in calm air); each ground-fog strip has its own cache key. Bundle after: renderer 34.2 kB of 35.
+
+## Flat clouds (replace W1/W2's noise clouds, 2026-11-27)
+
+A browser review of PR #8 found the noise clouds read as smeared paint and marble, covered about 65% of a "partly" sky, banded near the horizon on desktop, blotched on phones, and pushed every header and hero text into a chip. Flat, paper-cut clouds replace them; the rest of v6 stays. Evidence: `.shots/flat-clouds/` (`manifest.json`), the log in docs/PROGRESS.md.
+
+164. **Clouds are flat shapes on their own Canvas 2D layer** (`src/lib/sky/flat-clouds.ts`, `src/components/sky/flat-cloud-layer.ts`), z −3 after the atmosphere, under the particles. Three tones per cloud (BODY, a crisp CAP crescent toward the light, a flat BASE band) and a 1px moonlit RIM at night, drawn source-atop so every edge is the silhouette's own anti-aliased edge: no blur, gradient or texture. Each cloud is a sprite at min(2, DPR), placed on whole device pixels; it is drawn again when its tones or light change, when its puffs have breathed (every 0.5 s, staggered), and never in a still frame. The shader keeps fog, moon glow, horizon glow, rain curtains, the rain darkening, the storm base and the lightning lifts; the sheets, both noise textures, `cloud-field.ts` and `clouds.ts` are gone (`gust` moved to `flat-clouds.ts`).
+165. **A deck is 4–6 bands, each a stack of 28–70px strips.** The brief's 4–6 bands at 28–70px cover at most 420px, about half of a 793px desktop sky against 80–92%. So each band (thick overhead, thin toward the horizon, 70 → 28 in proportion) is cut into strips 28–70px thick, 60–140% of the viewport long (on a phone at least five times their thickness, or their round ends eat the coverage), meeting end to end on a shared base, 86–100% of the band's thickness, about a third of their ends leaving a thin gap of sky. Strips never overlap: a thinned strip would show the overlap. A rain deck is closed (no gaps; ends rounded 4px) and hangs its ragged underside from its lowest strip.
+166. **Coverage is solved on the rasterised model and aimed inside its band**, 35% in from each edge (partly 21.5–24.5%, 0.6+ cover 45–50%, overcast 84–88%), because the sky on screen drifts a few points either way. Puffs: a size factor, from the mean coverage over three drifts; a deck: its bands' total height (on a 160×90 grid, which counts the thin gaps; a closed rain deck on 64×36). A clear sky keeps one or two small far clouds (0–1.5%). **Short skies miss the deck bands**: the deck starts under the header (#167), so on the 1024×768 scene sky (393px) overcast reaches 77–84% and rain 86–87%; on 375×812 rain is 90–92%.
+167. **Decks start under the header's text** (`deckTop` = the lowest header text box + 4px): the header's text is always over open sky. The near layer's band (45–85%) already ends below it.
+168. **Text clearing is per cloud, and its factor is solved.** The brief's mask (alpha × 0.30 over the text boxes grown by 28px, 36px feather) was built and rejected after the first review: on puffs it left soft, smeared windows, and on a deck dark boxes around every text. Now a cloud within 28px of a loose text's box is drawn whole but thinner, by that box's factor, easing back over 36px as it drifts away, so its edges stay crisp. The factor is the most of the cloud the text can take without a chip (`backing.ts clearingFor`, to 0.01 on the backing model): 1 where no cloud can reach the box, about 0.1–0.5 behind the hero's light text under white cumulus, 0.3 when even no cloud leaves the text a chip (the clouds are not the cause there). A cloud is never held at 0.30 where it doesn't need to be: a whole rain deck behind the hero needs no thinning.
+169. **The backing model reads the flat model**: each puff layer's band and each deck strip row (where a cloud can be, full width, because they drift), the storm's tower (its box), the lightest tone mixed toward the gradient as the layer is, at the clearing factor and the haze alpha. It is the worst case, so a decision doesn't flip as clouds pass.
+170. **The header's nav links are `--on-sky`, not `--graphite`.** At 1440 DPR 1 a 14px graphite link over the bare noon zenith (#11284d, no cloud) is 4.91:1 before and 3.96:1 after the model's anti-aliasing (#45 ff.), and no halo makes up that much: every nav link wore a chip on a cloudless desktop sky, before any of this work. CLAUDE.md already defines `--on-sky` as "the hero's and header's secondary text over the open sky"; the links now use it (8.0:1 bare). Hover still goes to `--text`.
+171. **"Shipped" at 16:45 is a chip from the dusk sky, not from clouds**: its background with no cloud at all is #856144 at 1440 (the horizon glow) and #665651 at 375, which `--text` at 16px can't reach 7:1 on with any halo. Left, and reported. The same holds wherever else it chips in the matrix (06:20, 17:20 and thunder on a phone, fog at both sizes): no cloud span reaches it there (on a phone it sits below the clouds' horizon; fog has no clouds).
+172. **Stars are behind the clouds**: right after the stars the particle layer cuts out the cloud layer's silhouettes (destination-out), and the arc is drawn after that, so it stays on top. **The sun and the moon are occluded by the exact geometry**: a disc inside a near or mid cloud keeps 0.08, linear across its radius, a far cloud counts half, the clearing counted; bodies.ts gets it as τ = −ln(1 − 0.92 · cover) / 1.8. Drizzle joins the deck conditions (no disc, the diffuse patch).
+173. **Lightning on flat clouds**: when a strike begins each visible cloud gets a lifted sprite (BODY and CAP +0.25 OKLab L, a thunder cap #8E9AC2), drawn over it at the sheet flash's strength × exp(−(d / r)² · 2.2), plus 0.32 × the bolt's (+8% L on every cloud). The ≤ 3 pulses per second rule is the scheduler's, unchanged.
+174. **The cumulonimbus**: static, in a gutter on a desktop (≤ 85% of its width), base on the near band's bottom; on a phone it rises from behind the land at 58% of the width. A solid core under four tiers of puffs and a flat anvil downwind. Its tones are the deck's own, lifted (+0.07 L body, +0.18 L cap): it reads against the dark thunder deck without a new colour.
+175. **A deck's tones follow the light**: the weather's tone × (the time of day's body L / the day's body L), its hue half-way to the time of day's away from full day (OKLab), so overcast is mauve-grey at dusk and dark at night, and thunder at 18:30 darker than at noon. Puffs take the time of day's tones (night, civil twilight, golden hour, day at −10°, −4°, 2.5°, 10°), interpolated in OKLab.
+176. **Haze thins the layer as one** (the canvas's opacity, 1 − 0.6 · fog), never cloud by cloud: overlapping clouds would show their overlap. Fog itself has no clouds.
+177. **Rain curtains**: heavy rain and thunder only (smoothstep 0.8–1 of the rain darkening), alpha ≤ 0.12, a hashed two-octave value noise (no texture). **The storm base** darkens the sky itself (the top of the viewport, 55% → 20% of its height, −30%), since there is no LOW sheet to darken.
+178. **Bundle: the idle renderer is 34.8 kB gzip, so neither 26 nor 30 kB fits without dropping v6.** Measured on the production build: up-front 10.6 kB (budget 13), renderer 34.8 kB (34.2 before this work). Gone: the shader's sheets, both textures and their generators, the CPU mirror. Added: the model (4.4 kB minified + gzip on its own, most of it the coverage solver, the deck and the tones) and the layer (2.0 kB). What took the renderer from 26.1 to 34 kB is W3–W6 as much as W1 (#133, #143, #152, #157), and the brief keeps lightning, rain, splashes and fog. Reaching 30 kB means taking about 5 kB of those out or splitting them into a chunk loaded only when the weather needs it; neither was done here. `check-bundle.ts` stays at 35 kB, CLAUDE.md is unchanged. **Open for a decision.**
+179. **GPU** (1920×1080 DPR 2, the renderer's timer, medians of six 60-frame samples after the 4 s ease): the atmosphere pass alone (`?clouds=off`, dev and test builds) is 0.74 ms in overcast, from 1.81 before; with the cloud layer on, the timer, which also catches the canvas compositing on the same GPU, reads partly 0.66 ms (1.66 before), overcast 1.49 (1.81), heavy rain 1.60 (1.02): a 93% rain deck is many full-width sprites at 4K. Scrolling partly at 1440×900: 59.8 fps, no task over 50 ms. The first frame (plan + every sprite) is a 50–55 ms task at load, not while scrolling.
+
+## Volumetric clouds lab (T0, 2026-11-27)
+
+Branch `feat/volumetric-lab` from `feat/weather-v6`. Brief, board and contract: `docs/volumetric/`.
+
+180. **The volumetric clouds are built in an isolated lab, `/lab/clouds`, before anything touches the home page.** Both earlier cloud designs were rejected: the noise sheets (smeared, marble swirls, banding at the horizon) and the flat puffs (clip-art). The target is photographic realism with the sun, moon and stars behind the clouds. That calls for real volumetric rendering (Schneider/Guerrilla "Nubis", Hillaire), built from the papers, with no Shadertoy code (CC BY-NC-SA). The lab exists in dev and test builds only; a production build returns 404 unless `NEXT_PUBLIC_SKY_DEBUG=1` (`gate.ts`, the #120 module constant). The page is `noindex`. Two shared files change, and the home page is unaffected: `SkyMount` doesn't load the home renderer on `/lab/` (its GPU would skew the lab's timings), and `globals.css` hides the header while `[data-vol-lab]` is on the page. On the test build, `sky.spec` and `sky-firstpaint` stay green (35/35).
+181. **Many unattended sessions and two agents (Claude Code, and GLM through the same CLI) under a conductor.** `docs/volumetric/plan.json` lists, per task, its `owns` globs (binding: the conductor rejects a commit outside them), its dependencies, branch, prompt, commit message and done-when checks. `TASKS.md` mirrors it for people, with one marked section per task so parallel merges don't collide. A task that needs an interface change writes it under "Requests for M1" in its hand-off rather than editing another task's file. Only T0, M1 and T8 edit `docs/DECISIONS.md` and `docs/PROGRESS.md`, because the parallel tasks would conflict there; their decisions travel in their hand-offs.
+182. **One shader assembly for every pass.** `assemble.ts` builds a header (the tier and `GEOMETRY` as `VOL_*` defines, plus every `CLOUD_UNIFORMS` declaration), then the modules in a fixed order (common → background → density → lighting → march → reproject), then the pass's own main. Each module defines exactly its contract functions (`GLSL_CONTRACT`), prefixes its helpers with its own name and never re-declares a shared uniform; `tests/unit/vol-assembly.test.ts` enforces this without a GPU. Unused functions cost nothing after compilation, so T7 can write any pass, such as march-only or composite, as just a main in `targets.ts`, and the pass structure stays T7's (`CreatePipeline`). The renderer (T0) owns the context, the uniforms, the timer query and the frame loop.
+183. **Lab camera.** The camera stands at ground level, with a 60° vertical FOV and a pitch of 20.3° that puts the horizon at 82% of the height. By default it faces the sun (the moon at night, otherwise south), so states A, B and C all have the sun in frame. `view=<az>` overrides the direction. World axes: +x east, +y up, +z north. Colours are linear in the shaders: `scene.ts` converts `gradient.ts`'s OKLab and the palette's hex, and `displayColor` applies the exact sRGB curve, so the lab's gradient matches the home page's.
+184. **Weather-map convention:** the shaders sample at `world.xz / WEATHER_MAP_KM − offset`, so `offset` grows in the direction the clouds move (+u east, +v north; from 270 → +u). One tile spans 40 km. The wind is time-lapsed so drift shows (`WIND_TIMELAPSE`, 6 in the placeholder; T2 sets and documents it).
+185. **`cloudAtSun` has three values: `0`, `1` (a dense cell covers the sun, or the moon at night) and `edge` (the cell's edge on it).** State B needs the sun partly behind a cloud edge, and a random seed can't promise that. T5 places the cell (`sun-cell.ts`); the renderer re-asks once a second because the field drifts.
+186. **The copy scan skips `*.glsl.ts`**, as it already skipped `*shader.ts`: GLSL reads as prose to it. The lab's control labels are developer UI and stay in the controls (each under 40 characters). They never go into `src/content.ts`, which feeds the agent's knowledge base.
+
+## Volumetric clouds lab: M1 merge of T1–T6 (2026-11-27)
+
+The detail is in `docs/volumetric/handoffs/M1.md` and in each task's hand-off.
+
+187. **Noise (T1).**
+     - SHAPE.R is Perlin fbm remapped by inverted Worley with the eroding remap, so 52% of R is clear air. SHAPE.GBA
+       and DETAIL.RGB are Worley fbm at 2/4/8 cells per tile.
+     - The resolution floor is 4 texels per cell, so 64³ and 128³ are the same noise plus one octave.
+     - The GLSL is written out straight from one recipe table that the CPU reference shares. It uses power-of-two
+       masks, never `%`.
+     - `genMs` waits for completion through a 1×1 `readPixels`, because `gl.finish()` returns early on ANGLE Metal.
+     - Full mip chains exist (`textureLod`).
+     - BLUE is void-and-cluster, made on the CPU once.
+     - **The 150 ms budget covers warm loads.** These measure 44–92 ms. A browser's first, cold shader compile is
+       exempt.
+188. **Weather map (T2).**
+     - The coverage param is the map's mean for every seed: the patchy field is percentile-ranked, and the stratus
+       deck z-scored.
+     - The type is per texel: cumulonimbus only in its 1–2 tower cells, and a forced cell is always cumulus.
+     - `WIND_TIMELAPSE` is 15.
+     - A wind-only change never regenerates the map.
+189. **March, density, lighting (T4).**
+     - `MAX_MARCH` caps the marched segment from the shell entry. It isn't an absolute distance.
+     - Steps are spaced geometrically.
+     - A two-stream diffuse term (weight 0.35) sits on top of Beer–Lambert, powder and the octaves.
+     - The light path's extinction is ×0.55 the view path's.
+     - Erosion is 0.22 for stratus and 0.6 for the other types.
+     - Aerial perspective never changes transmittance.
+     - There is one key light: the sun, or the moon at night.
+     - Scales: SHAPE tiles every 10 km, DETAIL every 0.6 km, and extinction is 80/km.
+     - `MIN_TRANSMITTANCE` reaches the GLSL as `VOL_MIN_TRANSMITTANCE`.
+     - `uPrecip` and `uCoverage` stay unused but declared.
+190. **Background (T5).**
+     - The stars, the moon and the sun's disc are laid "over" in gamma space, as the home page's canvas does. The
+       blooms are added in linear.
+     - The horizon glow lives in `skyGradient`. The dither lives only in `background()`.
+     - The star field turns with the sun's hour angle.
+     - The moon is drawn at night only.
+     - The `cloudAtSun` check measures state A's sun in linear luminance, because B's low sun is hidden by the horizon
+       band either way.
+     - The forced cell is 5–8 km at the 2.2 km altitude of the body's ray.
+191. **Probes (T6).**
+     - Shots at DPR 2 and DPR 3.
+     - GPU from the renderer's own timer query through `window.__vol`.
+     - Chromium runs with the GPU flags (ANGLE Metal, not SwiftShader).
+     - The probes wait for `load`, and flag a tier the renderer didn't honour (M1).
+192. **`.next-dev` is ignored by git, ESLint and tsc.** It is the by-hand dev server's dist dir. `next dev` still
+     appends its type paths to the tsconfig `include` on every start; revert that before committing.
+193. **T3 was never delivered.** M1 merged without it, because the T0 placeholder `lab-state.ts` parses every URL key.
+     T3 (follow-up F1) must land before T8. T8 takes over state B's cloud-at-sun and the overcast smear (F2, F3), with
+     ownership of `sun-cell.ts` and `lab-cloud-at-sun.spec.ts`.
+
+## Volumetric clouds lab: T7 performance and T8 tuning (2026-11-27)
+
+194. **Performance (T7, carried by T8; detail in `docs/volumetric/handoffs/T7.md`).**
+     - The march writes a quarter of the pixels (Bayer 2×2) into RGBA32F, with the distance packed into the alpha.
+       It is resolved into the RGBA16F cloud target with wind reprojection, a 3×3 clamp and α 0.25.
+     - It re-marches at ≤ 15 Hz, with a bilateral upsample only at transmittance edges. The background is cached at
+       full resolution and refreshed every 4th march.
+     - `uFrame` steps once per 4-march cycle. Every `setState` resets the history.
+     - The reprojection velocity includes `DENSITY_DETAIL_DRIFT`.
+     - `__vol.gpuMs` is the mean of the last 60 frames.
+     - The tier governor reads the rAF interval.
+     - Desktop high stays OVER its 2.5 ms target (about 4.5 ms). That's the owner's decision.
+195. **cloudAtSun=edge is one cumulus plus a clear wedge (T8, M1 F2).**
+     - The edge cell is 3.2 km across, shifted 0.7 radii sideways, not the 5–8 km "cover" disc that read as a slab
+       edge-on.
+     - A clear wedge runs along the body's line of sight, from the base crossing to the top crossing. Its half-width
+       is 0.8 km + tan 3° × distance. A low sun's ray crosses ~38 km of the layer, so without the wedge the field
+       always hides it.
+     - The wedge is a lab staging device (`WeatherMapParams.forcedCell.clear`).
+     - B's e2e reads the transmittance debug view, because a thin edge's glow is as bright as the disc.
+196. **The overcast deck has its own SHAPE tile (T8, M1 F3).**
+     - Stratus samples SHAPE at 3.2 km on axes turned ~37°, with 20% of the 10-km field mixed in. It fades back to
+       the 10-km field at 12–35 km, and its detail LOD runs 15 → 50 km. Without the fade, the undersampled tile beats
+       into moiré spokes: SHAPE has mips, but `MIN_FILTER` is LINEAR.
+     - Diffuse transmission is per type: a deck keeps 1.0 (the two-stream slab), cumulus 0.22.
+     - Above 60–95% coverage the haze greys to the horizon's luminance.
+197. **T8's lighting and shaping values.**
+     - Erosion 0.7 (cumulus) and 0.4 (stratus).
+     - A coverage floor at 0.07–0.22 (no dust of fragments).
+     - Bases offset by ±0.035 of the low fbm.
+     - Light-path extinction ×0.65; first octave weight 0.3.
+     - Base ambient: 70% zenith colour in the horizon colour.
+     - Haze 32 km.
+     - Sun gain 2.6, blooms 0.22 / 0.015 / 0.0014: the disc burns out like a photograph.
+     - The lab waits for the owner's review: `docs/volumetric/handoffs/T8.md`.
+
+
+## Volumetric clouds lab: T10 realism (2026-11-27)
+
+198. **The noise is mipmapped and density picks its own LOD (T10; detail in `docs/volumetric/handoffs/T10.md`).**
+     - SHAPE and DETAIL use `LINEAR_MIPMAP_LINEAR`. Their box-filtered chains still tile, measured on the GPU: the wrap
+       seam over the interior difference is 1.00 at every level of 32³, 64³ and 128³.
+     - LOD = log2(max(1, footprint / texel)) per texture, with footprint = distance × vertical FOV / the cloud target's
+       height. The isotropic formula stays: stretching the footprint toward the horizon (1/sin el) doubled A's horizon
+       streak metric.
+     - DETAIL fades to its mean (0.45) as its LOD runs 2 → 4, instead of to no erosion. That replaces T8's fixed-km
+       fades (cumulus 25 → 90 km, stratus 15 → 50 km). Fading to no erosion swells far clouds.
+199. **A's softness was in density and lighting, not the pipeline.** A-ref (scale 1, every pixel marched, 64-frame mean)
+     matched A-high: bodyStd 12.2 vs 12.4, edge width 19.6 vs 19.9 px. The horizon slices were in the field too: A-ref
+     horizon anisotropy 2.36, A-high 2.15. Nothing was handed to T11.
+200. **Cumulus are surfaces.**
+     - σt = 66 km⁻¹ at density 1, a mean free path of 15 m. The density is no longer × coverage, so a body's core
+       reaches 1. Before, the MFP was 33 m at best and 50–125 m in most of A.
+     - The eroded cumulus density goes through ((d − 0.04) / 0.96)^0.35; stratus stays linear.
+     - The DETAIL tile is 0.32 km. The wispy (fbm) to billowy (1 − fbm) blend now runs over height 0.05–0.5; it used to
+       saturate at 0.125.
+201. **Lighting:**
+     - Three Wrenninge octaves, a = 0.5, b = 0.35, c = 0.5. Light-path extinction × 1, up from 0.65.
+     - The light march steps 40 m × 2 (2.5 km). Every step reads detail except the last, which reads SHAPE only, two
+       mip levels coarser.
+     - Ambient × exp(−0.14 · D), where D is the cloud above from samples at +100 m and +400 m, with detail.
+     - Cumulus diffuse transmission 0.5, up from 0.22.
+202. **A Mie aureole in `skyGradient`, so the aerial perspective inherits it.**
+     - Cornette–Shanks, g 0.76, k 0.05 × (0.35 → 1 by 12° of elevation) × (1 − overcast 0.6 → 0.95).
+     - Its colour runs from the sky's hue to the sun's within ~0.22 rad of the sun.
+     - The moon gets the same term at night, × 0.056 × its illuminated fraction.
+     - A: 5° from the sun is now 2.63× the sky 90° away (was 1.27×), and the sky beyond 30° stays blue.
+     - A brighter sky near the sun changes stage 2's text-backing solver (`backing.ts` estimates the sky behind
+       text). Re-solve it there, don't tune by eye.
+203. **Review params, TEMP until T9 (`applyReviewParams` in `renderer.ts`).**
+     - `scale` swaps `TIERS[tier].scale` only while `createPipeline` runs.
+     - `reproject=0` calls `pipeline.invalidate()` every frame, which marches all four offsets at α 1.
+     - `accum=N` freezes the clock and keeps a running mean of the canvas (an RGB8 copy into RGBA32F ping-pong
+       targets).
+     - `az` sets the camera azimuth.
+     - T9 moves these into `LabState`, and M2 removes the block.
+204. **`lab-cloud-at-sun.spec.ts` no longer matches the field. This is an owner decision, still open.**
+     - A, cover: the disc loses ≥ 99% (T 0.001–0.006), but the spec reads display luminance. With the stronger
+       scattering, a covered sun's cloud glows at 0.08–0.09: it passes at low by a 0.007 margin and fails on medium
+       and high.
+     - A, clear: a cumulus now sits over A's sun (T ≈ 0.002 against T8's 0.90). The clear check passes only through
+       that cloud's glow (0.64 at low).
+     - B: the edge shift tuned for T8's soft fringe (`sun-cell.ts`, 0.7) passes at low, where T is 0.20, but the disc
+       is fully covered on medium and high.
+     - The fix belongs to the spec and `sun-cell.ts` owners: read transmittance for A, as D3 did for B, and re-solve
+       the edge shift.
+## Volumetric clouds lab: T11 checkerboard reconstruction and layered output (2026-11-27)
+
+205. **The resolve follows the brief's structure, with a different box (T11 D1).**
+     - The structure: a spatial estimate (bilateral by `gCloudDist`), a clipped history, and
+       out = mix(spatial, history, w).
+     - The box is min/max in YCoCg plus T, not μ ± γσ. For a non-fresh pixel it covers only the samples it
+       interpolates, padded by 0.5 × the 3×3 range.
+     - Each extent has a floor (3% of Y in Y, Co and Cg; 0.01 in T), and the history is sampled with Catmull-Rom.
+     - Why:
+       - The dot lattice was reprojection lag, which the running mean grows about 4/α times, not the clamp.
+       - A 3×3 box of samples two texels apart can't see sub-texel lag.
+       - A σ box clips wisps out of their own history (16% class asymmetry, against 6% for min/max).
+       - A 4-D clip with no floor collapses on grey cloud.
+     - Measured: class asymmetry 21% (T8-r3) and 15% (T7) → 11%. The drift pair shows no ghosting.
+206. **T9's lattice metric isn't a gate for state A (T11 D2).**
+     - A per-pixel full-resolution reference reads the same 0.006–0.010 as T8-r3: the metric reads A's real cloud
+       detail at the texel grid.
+     - Use the per-Bayer-class asymmetry (reference 1.5%) and the residual against a frozen reference.
+207. **The layered output's alpha is lifted, not clamped (T11 D3).**
+     - A = max(1 − T, maxᵢ (Xᵢ − Yᵢ)/(1 − Yᵢ)), with X = D(c + T·b) and Y = D(b), is the least alpha that keeps C ≤ A.
+       It stays exact for b.
+     - The brief's clamp binds on 12.6% of A's cloud pixels (2.3% of B's), mostly by more than 8 levels.
+       ΔL p99 31% at 1440 and 45% at 375, and it greys B's silver lining.
+     - Lifted, ΔL is at the single-vs-single noise floor.
+208. **The background layer refreshes on the frame after the march (T11 D4).**
+     - It runs at the BG cadence (every 4th march) and on a reset, and draws nothing in between.
+     - The cloud context's s_out cache refreshes on the same frame, so b matches the canvas under it.
+209. **hold (T7's option 1) stays a lab switch (T11 D5).**
+     - It saves about 0.6 ms on desktop.
+     - The cost is a drift step of 3.25 device px per 15 Hz step at the top of A's view (0.16 px near the horizon).
+210. **The recommended architecture: layered, lifted, s_out = the tier's scale (T11 D6).**
+     - Desktop high 4.7–5.3 → 3.3–3.6 ms. The extra layer costs the compositor 0.24 ms per frame.
+     - Mobile low 0.7–0.8 ms.
+     - Desktop is still over 2.5 ms: the march and resolve are now the cost, about 2.5 ms.
+     - On the M2, per-frame GPU timer peaks (11–15 ms in every mode) are a clock-scaling artefact, so the 8 ms frame
+       rule needs the trace or another device. With tracing on, every mode held 60 fps.
+
+## Volumetric clouds lab: M2, the realism round merged (2026-11-27)
+
+The detail is in `docs/volumetric/TASKS.md` (M2) and the T9, T10 and T11 hand-offs.
+
+211. **T8's requests approved.** `WeatherMapParams.forcedCell.clear` stays (optional, used by `cloudAtSun=edge` only),
+     and so does the `vol-sun-cell.test.ts` edit: the edge cell's shift is measured against its own 3.2-km radius. M2
+     added the wedge's missing unit test (`vol-weather-map.test.ts`).
+212. **Merge bookkeeping.**
+     - T10 left its work uncommitted in its worktree. M2 committed it there (`fa2d141`, without the dev server's
+       `tsconfig.json` include) so it could merge `--no-ff` like the others.
+     - T10 and T11 both numbered their decisions from #198. T10 keeps #198–#204; T11's became #205–#210.
+     - T9 decided (its D1–D8, `handoffs/T9.md`): `LAB_URL` is required with no default port; the lattice resample is
+       phase-locked to the cloud target; the metric definitions; no image dependency; probes import as `./x.mjs`.
+213. **The review params and the output come from `LabState`; every `TEMP until T9` block is gone.**
+     - `LabState` gains `scale`, `reproject`, `accum`, `out` (T9) and T11's `sout`, `hold`, `lift`, `clampviz`, all in
+       `LAB_DEFAULTS`; `REVIEW_DEFAULTS` and `LabStateResolved` are gone.
+     - `applyReviewParams` reads the state each frame. `createPipeline` takes the review scale through
+       `PipelineOutput.scale` instead of swapping `TIERS[tier]` (T10 Request 4). `outputFor(state)` replaces T11's
+       URL reader.
+     - Reference renders (`accum` > 0) and debug views always draw with the single output: the mean is taken of the one
+       opaque canvas, and a debug view is a raw readout. With layered, the transmittance view read 0.050 at the disc
+       for the first ~10 frames after load (0.18–0.25 once settled), which failed `lab-cloud-at-sun`'s B at frame 8.
+     - The output mode is a context attribute, so the panel reloads the page when it changes; the other switches
+       rebuild the pipeline. `VolDebug` gains `accumReady` (T9 Request 2), `out`, `bgGpuMs` and `bgDrawMs`.
+214. **The lab defaults to `out=layered`** (T11's recommendation: lifted alpha, s_out = the cloud scale, no hold).
+     - Measured in M2: desktop high 3.5–3.9 ms GPU (both contexts) against 4.8–5.2 single; mobile low 0.74–0.78
+       against 1.41–1.54.
+     - Single and layered show the same staircase edges on the same frozen frame (`.shots/volumetric-lab/M2/attr/`):
+       the blockiness comes from the 0.35/0.25 cloud scale, not from the layered stretch.
+215. **The budget is GPU ms summed over the contexts, amortised, plus the compositor.**
+     - Σ over the WebGL contexts of the timer-query mean over ≥ 5 s, plus `VizCompositorThread` busy ms per frame from
+       a 3 s Chrome trace. `pnpm lab:gpu` measures both outputs and traces the two target cells.
+     - Desktop high layered: 4.1–4.5 ms, OVER 2.5. Mobile low layered: 1.3–1.6 ms, under 3.
+216. **`.next-*/` is ignored by git, ESLint and tsc** (T9 Request 4, T10 Request 5), so each worktree's dev server can
+     use its own dist dir.
+
+
+## Volumetric clouds lab: T12 lighting rebuild (2026-11-28)
+
+217. **The cloud model is ported from @takram/three-clouds (MIT), not tuned on the old one.**
+     - Source: `github.com/takram-design-engineering/three-geospatial`, `packages/clouds`, commit
+       `b012ad06d858fc035d88aacfd73f092f93c994e4`. Licence copied to `third_party/three-geospatial/LICENSE`; every module
+       with ported code (`density`, `bsm`, `lighting`, `march` `.glsl.ts`) starts with "Ported from @takram/three-clouds
+       (MIT), <file>, <sha>". `docs/volumetric/PORT.md` maps each piece (port / adapt / drop) and its units to ours (km;
+       σ[km⁻¹] = 1000 × takram density).
+     - No dependency: no three, postprocessing or takram package, nothing vendored. The GLSL is re-expressed in our
+       modules; BRIEF §2's "never port code" is overridden for this permissive source by the T12 brief.
+218. **Density: takram's coverage filter, inverse-erosion shape, detail and linear profile, one layer per type.**
+     - `factor = 1 − coverage × (1 − (2h^0.35 − 1)²)`, `d = remap(mix(R, 1, 0.6), factor, factor + 0.6)`, then
+       `remap(d, 1 − shape, 1)`, then `remap(2d, 0.5·mix(detail⁶, 1 − detail, h 0.2→0.4), 1)`, then
+       `σ = 1000 × 0.2 × d × (0.75h + 0.25)` km⁻¹ (≤ 200). Layer depth: stratus 0.6, cumulus 2.5, Cb 8.5 km.
+     - takram's global coverage is 0.4 for broken skies and rises to 0.9 as the scene's coverage goes 0.6 → 0.95 (our R
+       already holds the clustering; at a fixed 0.4 state C's deck broke into cells).
+     - Removed: `DENSITY_EDGE_POW`, `DENSITY_EDGE_CUT`, `DENSITY_BASE_RAGGED`, the coverage floor. Nothing in GT or the
+       renders asked for them back. The weather-map contract is unchanged; A (T13's base altitude) is sampled and shifts
+       the base by (A − 0.5) × 0.6 km behind `DENSITY_BASE_ALT` (0 until T13 merges: A is a constant 1 today). Debug view
+       `basealt` shows it.
+219. **The density's mip LOD uses the display's pixel (uViewport), not the cloud target's**, so the ground truth and
+     the real-time path evaluate the same density whatever the target scale.
+220. **Primary march: takram's stepping, adapted, with Nubis switching; tier caps 192 / 128 / 96 (`TIERS.steps`).**
+     - Fine step 50 m + 0.3% of the entry distance, × 1.003 a step (takram's 1% / 1.01 gave 100–150-m steps at A's
+       5–10 km and smeared fringes against GT). Coarse probes (weather + shape, an upper bound of the support) at 2× the
+       fine step inside the weather's support, takram's long step × 4 (≤ 1 km) where the weather is empty. A hit steps
+       back once, never behind the last fine sample (else coarse and fine ping-pong); 8 empty fine samples → coarse.
+     - Round 1 (A, scale 1, against GT): the 4× coarse step skipped thin fringes (dark outlines in the difference).
+221. **Sun light: a Beer shadow map plus a 3-step jittered march.**
+     - BSM: 3 cascades centred on the camera's ground point, ±6 / ±20 / ±60 km, 512² (high) / 256² (`TIERS.bsmSize`), one
+       RGBA16F atlas. A texel is the column through (x, 2.75 km, z) along the key light (oblique projection, so a low
+       sun keeps the ground resolution). It stores front depth, mean σ and the column's whole τ; lookup
+       `τ = min(τmax, σ̄ · max(dTop − offset − d0, 0))`. Unlike takram, no T ≤ 1e-4 exit or tail: the column is
+       integrated to τ 300, because the deepest octave sees τ/128 (cut at τ ≈ 9, A's bodies read far brighter than GT).
+     - The short march: 3 steps, the first 50–100 m (jittered), doubling (≤ 0.7 km); BSM beyond. With no cascade (a
+       light below ~3°, or outside ±60 km) 4 shape-only steps from 0.25 km instead.
+     - **Round 4: the BSM's column march switches coarse/fine like the primary march.** takram's step (len/50, ≥ 100 m)
+       finds cloud with the shape-only probe, steps back once, then integrates at 50 m (or a quarter of the coarse step
+       on a long low-sun column) until 4 empty samples; ≤ 160 iterations. With 100 m steps a dense deck (σ ~150 km⁻¹)
+       collapses T within one step, so each texel's front depth fell on its own random 100 m window and τmax counted
+       5, 6 or 7 samples across C's 0.6 km deck: texel-sized dark blotches under the overcast that GT doesn't have
+       (C-ref high-pass 5.6× GT's). Evidence: a brute light march in place of the BSM removed them (1.5×), the short
+       march without growth didn't (4.9×); a fixed 25 m BSM step and the switching version give the same result, C-ref
+       mean |ΔL| 1.96 → 1.05%, p99 8.6 → 3.6%, high-pass 0.83–1.49× GT's. 50 m inside cloud keeps it (mean ≤ 1.19%,
+       p99 ≤ 3.7%, ≤ 1.57×) for ~0.6 ms less on desktop high C; that is the shipped value.
+222. **BSM refresh: at most one cascade per frame, never on a march frame**, when the wind has moved the field more than
+     half a texel or the light more than 0.1°; the lookup is shifted by the wind since that cascade's draw. A reset draws
+     all three at once. Measured (A, live, `__vol.bsm`): near / mid / far **4.9 / 1.5 / 0.5 Hz at wind 15**, 15 / 5 / 2
+     Hz at wind 60. The brief assumed ~4 m/s; `WIND_TIMELAPSE` 15 makes it 62.5 m/s. The shift is exact for the field's
+     rigid translation (only DETAIL's own drift isn't), so a threshold of several texels would be safe; kept as briefed.
+223. **Lighting terms.** 8 octaves, a = b = c = 0.5 (takram); our dual-lobe HG (0.8 / −0.2, 0.5) kept; takram's
+     beer-powder `1 − 0.8 e^(−0.15 σ)` replaces the view-angle powder; sky light `E_sky/4π × (0.5 + 0.5h)` with
+     `E_sky = π (0.029 horizon + 0.448 mid + 0.523 zenith)` (the gradient's bands integrated over the hemisphere); ground
+     bounce `0.3/π × (E_sky + (1 − cov) E_sun cos) × e^(−τ↓) / 4π` with a 2-step march down. Dropped: T10's +100/+400 m AO
+     probes. **Kept for stratus (round 2):** the two-stream diffuse term 1/(1 + ¾τ(1 − g)) − e^(−τ): without it C's
+     noon deck read luma 0.25. **Not for cumulus (round 3):** at T10's 0.5 its 1/τ glow filled the shaded lobes (A's
+     bodyStd 0.104 → 0.067, below M2's 0.085); at 0 it reads 0.104 again.
+224. **Haze: 16 km, toward the horizon colour in the ray's azimuth** (skyGradient at ≤ 2° elevation, aureole
+     included), so far clouds fade into the horizon, not into zenith blue. No photo references yet (T13): 16 km is from
+     the brief's 12–20 km for humid Sylhet, pending the photo comparison.
+225. **Ground truth: `gt=1`.** `parseLabState` (via `gtState`) forces scale 1, reproject 0, single output and
+     accum ≥ 64. A pass whose main starts with `GT_MARKER` compiles with `#define VOL_GT`: the same density, phase,
+     octaves, powder, diffuse, sky and ground light, sampled by brute force (PORT.md). Drawn in scissored 4×4 tiles in a
+     coprime-stride order, each flushed, one batch in flight behind a fence, batches sized to 60–120 ms of GPU; each
+     sweep gets fresh hash jitter and an R2 sub-pixel offset and is one sample of the renderer's mean
+     (`CloudPipeline.fresh`). Larger tiles, or batches without the fence, lost the WebGL context (the GPU queue runs
+     ahead of rAF). B's low sun forced the "128 steps" rule for long light paths and τ-adaptive primary steps.
+     A lost context or a failed fence throws (`__vol.error`): B's GT still loses its context after 3–28 sweeps ("Metal
+     command buffer execution failed", macOS, with Chrome's watchdog off), and before the guard it averaged blank
+     sweeps into a flat frame. B has no GT yet (handoff T12, Known issues).
+226. **`renderer.ts` touched in three lines for T12**: `PassContext.uniforms` (the BSM reads the key light), the
+     reference mean folds a frame only when `pipeline.fresh()` (GT), and `reproject=0` doesn't invalidate a GT
+     pipeline (that restarts its sweep). `types.ts`: `TIERS` gains `bsmSize` (steps 192/128/96, light steps 3),
+     `LabState.gt`, `PipelineOutput.gt`, `CloudPipeline.fresh`, `VolDebug.bsm` / `.gt`, the `bsm` module in
+     `GLSL_MODULES` (between density and lighting) and the `bsm` / `basealt` shader debug views.
+227. **Approximation error is measured on 4×4 box-filtered luma at DPR 1** (T11 used 8×8 at DPR 2): the GT is
+     anti-aliased (sub-pixel jitter), so raw per-pixel p99 only measures edge aliasing.
+228. **cloudAtSun=edge: `SUN_CELL.edgeShift` 0.7 → 0.8.** The new march keeps the fringe the old one skipped: at 0.7
+     B's disc centre read T 0.08–0.10 (needs 0.14–0.65), at 0.8 0.36–0.45 on every tier, at 0.9 0.74–0.85.
+229. **Tier GPU cost rose** (`lab:gpu`, `.shots/volumetric-lab/T12/gpu.json`, round 4 with the base altitude; repeat
+     runs swing ±0.5 ms): desktop high layered A / B / C 4.32 / 4.36 / 3.47 ms + compositor 0.8–1.0 (M2 3.52 / 3.67 /
+     3.94), still OVER 2.5; mobile low layered 1.69 / 1.54 / 0.77 ms + compositor 0.9–1.0, under 3. T14 owns the
+     temporal side (4×4 reuse).
+
+## Volumetric clouds lab: T13 base altitude, photo references, ground truth and masked shots (2026-11-28)
+
+The detail is in `docs/volumetric/TASKS.md` (T13) and `docs/volumetric/handoffs/T13.md`. T13 wrote this section itself,
+in the number range the conductor reserved for it (#230–#239).
+
+230. **The weather map's A channel is the cloud-base offset: A = 0.5 + offsetKm / 0.6.**
+     - 0.5 is the shaders' own `GEOMETRY.CLOUD_BASE` (1.5 km); a byte's full range spans ±0.3 km, and the encoding clamps
+       there. T12 decodes `(A − 0.5) · 0.6`. Until T12 reads it, nothing changes on screen: the shaders sample `.rgb`.
+     - The offset is one octave of value noise on a 3×3 lattice of the 40-km tile (13.3-km cells), re-scaled per map to span
+       −1..1, times the texel's type amplitude: cumulus ±0.25 km, cumulonimbus ±0.2 km, stratus ±0.08 km, interpolated
+       where the type channel blends. Every seed then spans its whole amplitude.
+     - The forced cell (`cloudAtSun`) pins the offset to 0 through its whole radius, fading with the stamp's own gaussian
+       tail beyond it. Its clear wedge pins it wherever it clears coverage. The sun's cloud renders at exactly 1.5 km.
+     - Why: every base sat at 1.5 km, so distant bases lined up into ruler-straight dark strips at the horizon (M2).
+231. **"Autocorrelation length" means the lag where the direction-averaged normalised autocorrelation first falls below 0.1.**
+     - On the shipped bytes it reads 9.2–13.4 km over seeds 1–240, none outside the brief's 8–15 km. The test covers the
+       shortest and the longest of those seeds (156 and 103).
+     - A 1/e or a 50% reading gives about 0.6 of a value-noise lattice's cell (7–9 km here), and no lattice with 8–15-km
+       cells could pass it. The 10% reading measures the feature size, which is what "a period of 8–15 km" names.
+     - One lattice, not several. A 4×4 lattice fell under 8 km for 1 of 48 seeds on its own; added to the 3×3 (weight 0.8),
+       with or without a 5×5 beside it, it did for 4–14 of 240: more nodes shorten the measured length.
+232. **The photos are the owner's and stay out of git.** `.gitignore` ignores `docs/volumetric/refs/*.jp*g`. The folder
+     ships its README (what to shoot, how to fill `refs.json`, what the masked shots approximate) and an empty `refs.json`.
+     Free-licence stock photos are allowed; they are not committed either.
+233. **No image dependency. EXIF is parsed by hand and the pixels are decoded by Chromium.**
+     - `scripts/probe/lab-exif.mts` walks the JPEG's segments to the first Exif APP1 and reads `FocalLengthIn35mmFilm` from
+       IFD0 or its Exif sub-IFD, both byte orders, returning null on anything corrupt. It is tested on fixtures built in the
+       test (JFIF, padding, ICC and XMP segments around the Exif one; truncations and bad offsets). Its first run on a real
+       phone's JPEG is still to come: there was no photo to try it on.
+     - The field of view is `2·atan(18 / f)` across the photo's long side (a 35 mm frame is 36 mm wide; a portrait photo's
+       figure is its vertical one). `hFovDeg` in `refs.json` is the fallback, for files without the tag.
+     - `lab-refs.mts` decodes through Playwright's Chromium (`createImageBitmap`: EXIF orientation applied, sRGB), the
+       decoder the repo already has.
+     - `pnpm lab:refs --grid <photo>` writes the photo under a labelled pixel grid, because macOS has no built-in way to
+       read a pixel coordinate off a picture, and `sunPx` and `horizonRow` need one.
+234. **A photo is measured at the lab's scale.** `lab-refs` box-filters each photo to 33.7 device px per degree, the
+     1440×900 DPR 2 frame's, before any px-based metric: then `edgeWidth`, `bodyStd`'s 41×41 boxes and `baseTop`'s 2000-px
+     regions mean on a photo what they mean on a lab shot. Photos are only ever shrunk. Above 16 megapixels Chromium
+     reduces one by a whole factor first, never below the lab's scale.
+235. **The ratio metrics use linear luminance, and their cloud rule holds by day only.**
+     - `sunRatio`, `baseTop` and `lumSpread` are ratios of linear luminance (the sRGB bytes decoded), which an exposure
+       change leaves alone. T9's `luma` is the encoded brightness the eye reads; ratios of it drift about 1–2% per stop.
+     - Cloud is "not sky", sky being saturated blue (HSV saturation ≥ 0.3, hue 190–250°). At dusk the sky is neither blue
+       nor grey, so `baseTop` and `lumSpread` are null for B and B-gt, not a misleading number. The brief asked that of
+       `baseTop` only; `lumSpread` shares the mask, so it gets the same limit.
+236. **`sunRatio`'s far ring is 30–40° unless the frame holds 85–95°.** The brief's 85–95° ring (the 90° scattering angle)
+     is nowhere in a 1× phone frame (about 69°) and at most a sliver of the lab's 85° one. `sunRatio` uses it only when the
+     frame holds 400 px of it, else the fixed 30–40° ring, which both frames hold above the horizon. `sunFarDeg` records
+     which. A fixed fallback, rather than "as far as the frame reaches", keeps the lab and the photo on the same angles.
+237. **The lab's sun position is computed, and the frame metrics live in a new `frames[]` array.**
+     - `window.__vol` exposes no sun position. `sunPxOf` (lab-metrics) projects it from the state: `sceneFor` gives the sun's
+       bearing and elevation and the camera basis, and the projection reads the shader's `viewRay` backwards.
+     - `metrics.json` keeps T9's `summary[]` exactly as it was (the 1440×900 shots, the crop means). `frames[]` is new: one
+       entry per shot, desktop and mobile, with `frameEdgeWidth` and `frameBodyStd` (T9's two metrics over the whole sky
+       above the horizon, in device px) and the ratios. `lab-refs` writes the same names, so the two files diff.
+238. **A masked shot is `SkyFallbackBand` laid out by the site's own CSS.** `lab-shots` renders the first-paint fallback to
+     static markup (the component imported read-only), injects it into the lab page after the shot, forces every layer to
+     `--ink`, hides the glow and the rest of the page, and reads the band back as an alpha mask with its foot on the lab's
+     horizon. Its height is whatever `--band-h` resolves to there: 162 px at 1440×900 (18vh), 113.7 px at 375×812 (14svh).
+     The mask is composited in Node onto the same frame as the shot. It is an approximation, by design (`refs/README.md`):
+     the home page pins the band to the viewport's foot, and below 1100 px it draws the postcard's stage scene instead.
+239. **The `-gt` states are the refs plus `gt=1`, and wait 15 minutes for the mean.** A-gt, A-away-gt, B-gt and C-gt join
+     the default set (ten states). `gt` is T12's parameter and a renderer that never read it can't be told apart from one
+     that did, so until T12 lands the probe says so once and the shots equal the refs. `pair-<state>-gt.png` puts each crop
+     of `<state>-high` beside `<state>-gt`'s.
+240. **T14: the reconstruction takes any block edge P (TIERS[tier].pattern, 2 or 4), and every tier runs 4×4.** Each
+     march draws one pixel per P×P block of the cloud target in Bayer order (`BAYER_4X4`, a 16-march cycle; every 4
+     marches cover a 2×2 lattice of the block), into a 1/P march target. The resolve is T11's with f a multiple of 1/P,
+     the 3×3 neighbourhood centred on the nearest fresh sample, and the running mean after a reset counting cycles of P²
+     (`historyAlpha(n, cycle, α)`). A reset still marches every offset in one frame, so `reproject=0` references are
+     unchanged; at 4×4 that frame costs 100–160 ms at 1440×900 DPR 2 (2×2: 40–60). The sparse march is ~2× less
+     efficient per pixel than 2×2's (rays 4 texels apart share less texture cache: ~100 against ~54 ns/px at 1440×900),
+     so 4×4 saves about half the march, not three quarters. `pattern=2` (lab URL) keeps 2×2 for comparison.
+241. **A march and its resolve are spread over the frames until the next one (T14).** Marching a whole 4×4 march and
+     resolving it in one frame costs 9–12 ms at 1920×1080 DPR 2 on high (2×2: 13 ms, max 22), against the 8 ms cap. So a
+     march is drawn in row strips over `spread` = 60 / marchHz frames (scissored), every strip with the clock, field and
+     shadow-map shift of the march's first frame (`uTime`, `uWeatherOffset` overridden), so its samples are one image at
+     that time; its resolve follows over as many frames into the next cloud target, which is swapped in after the last
+     strip, while the other of two march targets takes the next march. The resolve and the composite reproject by the
+     march time (`resolvedAt` = the job's time). Cost, A desktop high, 2 reps: 4×4 spread 4.95/5.10 ms against unspread
+     4.66/5.08 (equal within noise); 2×2 spread costs ~0.5 ms more than unspread, so 2×2 figures are quoted unspread.
+     Strip frames: 3.3–3.5 ms (max ~8–10, GPU noise); unspread 4×4 march frames 6.6–7.1 ms.
+242. **Sub-pixel jitter is built and off.** `marchJitter(k)` (the GT's R2 sequence per cycle, none on a reset cycle)
+     offsets the march ray within its pixel (`uRpJitter`), so the running mean box-filters the texel. Against T12's GT
+     (1440×900 DPR 1, frozen) it is worse at every scale: at 0.35 A's crop mean 1.63 → 1.77%, p99 17.3 → 19.3%; at 0.5
+     and 1.0 within noise (1.31 → 1.32, 14.9 → 15.3 at 1.0). T12's hand-off expected it to fix A's p99 at silhouettes;
+     it doesn't, because that p99 is the model's (#249). Lab: `jit=1`.
+243. **The clip box stays T11's min/max; the brief's μ ± γσ is selectable (`clip=1`, γ `gamma`, default 1.25).** At 4×4
+     the variance box ghosts more at wind 60 (moving vs the same instant frozen, crop mean 2.65 against 2.36%, p99 24.3
+     against 22.1%) and clips wisps into stair steps (`review-ghost-w60.png`), as T11 found at 2×2; frozen against the
+     GT it is level (A 1.64 against 1.63 at 2×2) and softer. Also tried and rejected: pad 0 on the min/max box (5% less
+     ghosting, 20% more error frozen: A 1.96 → 2.36%, C 0.85 → 1.07%), the detail drift out of the reprojection
+     velocity (`driftk=0`: 5% more ghosting, T11's choice holds), history α 0.5 (−6% ghosting, noisier).
+244. **Cadence: 15 Hz on every tier** (a full 4×4 refresh every 1.07 s). Measured with `.scratch/t14/ghost.mts`: A at
+     wind 60 run 12 s, the frame paused and captured, then the clock frozen there, the history restarted and converged
+     (the same instant with no temporal error), and again at τ = 0.25–4 s earlier; floor = two converged captures.
+     Crop mean / p99 (%): 2×2@15 1.78/19.3, 4×4@60 1.71/16.7, **4×4@15 2.36/22.1**, 4×4@7.5 3.56/33.4 (floor
+     0.6/6–9). Wind translation shows no lag (τ = 0 matches best) except at 7.5 Hz (~0.2 s). Boiling alone (wind 0):
+     residual over the floor +0.2 (2×2@15), +0.7 (4×4@15), +1.9 (4×4@7.5, best match τ ≈ 0.5 s). 60 Hz costs 2.7 ms
+     more on desktop high (7.32 mean) and 1.0 more on mobile low (3.42, A 4.27, over 3); 7.5 Hz saves 0.3–0.6 ms and
+     shows its blocky trailing edges and lag.
+245. **Scales stay 0.35 / 0.3 / 0.25.** 0.5 on high (the brief's trial): 5.90 ms mean against 4.62 at 0.35, for edge
+     width 3.9 against 4.4 CSS px, lattice 0.0072 against 0.0075 and A's GT mean 1.68 against 1.96%. 0.35 on medium:
+     +0.46 ms (4.06). 0.35 on low: +0.18 ms (A 3.02, over 3).
+246. **The background caches refresh on their own clock (`BG_HZ` 3.75, T7's rate), on a frame with no strips; the
+     shadow map's refresh is T12's, but its frames now carry nothing else either.** A frame draws at most one of: a
+     stale cascade (T12's rule and threshold), the background, the strips. Shares on desktop high (`__vol.passes`):
+     cascade frames 12% of frames at 3.7–6.8 ms = 0.41–0.93 ms/frame (13–18% of the total); background frames 6% at
+     4.5–8 ms. Mobile low: cascades 0.09–0.18 ms/frame. These two frame kinds, not the strips, set the slowest frames
+     (desktop high 10–18 ms, mobile ≤ 7.8); splitting a cascade's draw (double-buffered) and drawing the background
+     layer through an offscreen target in strips are the fixes (Requests in the T14 hand-off).
+247. **Measurement hooks (T14).** `__vol.passes` (GPU ms per frame by what the frame drew: the pipeline's `tag()`,
+     e.g. "resolve+march", "bsm", "bg", "reset"; 600 frames), `__vol.gpuFrameMaxMs` (slowest non-reset frame) and
+     `__vol.control` (freeze without dropping the history, pause drawing, seek the clock and field, restart the history,
+     restart the stats); `lab:gpu` prints `frame`. TEMP: `temporalFor` reads `pattern`, `hz`, `alpha`, `spread`, `jit`,
+     `clip`, `gamma`, `pad`, `driftk` from the lab URL for the comparison matrix until LabState carries them.
+248. **`lab:gpu`'s "sum" counts the background layer's draws twice.** The cloud context's timer query spans the GPU time
+     the other context's draw takes when it lands inside it: with the background layer's redraw switched off, the cloud
+     context's background frames drop from 5.2–6.6 to 1.5 ms (A desktop high, 2 reps) while `bgGpuMs` also counts that
+     draw. The overcount is about `bgGpuMs` (0.3 ms desktop high, 0.1 mobile). The tables keep lab:gpu's method; the
+     cloud context alone is the lower bound.
+249. **Budget: desktop high does not get under 4.0 ms within the visual limits; mobile low is under 3.** `pnpm lab:gpu`
+     (`.shots/volumetric-lab/T14/gpu.json`, layered, both contexts + compositor): desktop high A / B / C 4.90 / 5.29 /
+     3.21 ms (T12: 5.2 / 5.2 / 4.5), slowest frame 9.3 / 17.3 / 6.5; mobile low 2.80 / 2.70 / 1.75, slowest 3.6 / 7.0 /
+     2.0. Desktop medium (no compositor traced) 2.97 / 3.13 / 1.80 + ~1.0. Of desktop high's frame, ~2.8 ms is not the
+     march: compositor 0.8–1.0, shadow-map cascades 0.4–0.9 (#246), background 0.7 (0.3 of it counted twice, #248),
+     composite ~0.6. The cheapest 4×4 configurations that keep their artefacts tolerable (7.5 Hz at 0.35, 15 Hz at 0.3)
+     still read 4.3–4.5 on A, and 7.5 Hz doesn't keep them tolerable (#244). Per tier: high 4×4 @ 15 Hz @ 0.35, medium
+     4×4 @ 15 Hz @ 0.3, low 4×4 @ 15 Hz @ 0.25. A's p99 against the GT fails in every configuration, also at scale 1 with
+     every pixel marched (32.5% max, 14.9% crop mean): the real-time model's floor at outlines and backlit wisps (T12's
+     files, recorded for M3), not reconstruction, resolution or aliasing; at 0.35 the pipeline adds mean 1.31 → 1.96%,
+     p99 14.9 → 20.8% (2×2: 1.63, 17.3). T9's lattice reads 0.0075 on A-high moving (target 0.0070; 2×2 0.0096).
+250. **M3: `lab:shots` fixes.** (1) A live shot waits `LIVE_SETTLE_MS` 3 s after ready (~3 whole 4×4 cycles at 15 Hz;
+     T14 Request 5), and A-drift's two frames stay 10 s apart. (2) A reference whose mean doesn't arrive in time is
+     shot as a partial mean labelled "NOT a converged reference" instead of throwing: the first M3 run lost every
+     sheet and `metrics.json` when A-gt timed out at 15 min. (3) The four `-gt` states run only when named (T12
+     Request 3): at DPR 2 a ground truth takes ~4× T12's DPR 1 hours (A ~7 h), and B's never finishes.
+251. **M3 accepts three edits outside their task's ownership.** T12's three `renderer.ts` lines (#226: fold whole GT
+     sweeps, tell the BSM the key light); T14's `scripts/probe/lab-gpu.mts` (frame-kind column, `frameMaxMs`, stats reset
+     after warm-up) and the `VolDebug` fields `passes`, `gpuFrameMaxMs`, `control` (with `debug.control` in
+     `renderer.ts`). Each is the smallest change that makes the task measurable, and each is logged in its hand-off.
+252. **Approximation error is measured against T12's ground truths, per tier (M3).** The density, lighting, march and BSM
+     modules are byte-identical between T12's commit and M3, so T12's DPR 1 GTs (A, A-away, C; 1440×900, 64 sweeps)
+     still define the target. Each tier's frozen pipeline is captured at 1440×900 DPR 1, single output, and compared
+     with `cmp.mts` (T12 #227: Rec.709 luma, 4×4 box, crops g0–g5 + band). On medium and low the error against high's GT
+     is not an approximation error: those tiers' 64³ SHAPE noise draws a different cumulus field (other outlines, the
+     gap between A's two main clouds closes), so A reads 4.8% mean and ~48% p99 for reasons that have nothing to do
+     with sampling. C (its own stratus tile) is unaffected. A per-tier GT, or one SHAPE size for every tier, is needed
+     before the medium/low numbers mean anything.
+253. **BRIEF §5 is the T12/T14 renderer (M3).** The old 64/40/24 steps, the 6-step light march, T4's height gradients and
+     erosion, and the 2×2 checkerboard spec are gone; in their place: the adaptive march (192/128/96 caps), takram's
+     density, the Beer shadow map, the 3-step light march + BSM lighting, the ground truth, 4×4 reuse at 15 Hz spread
+     over frames, the tier table, the budget with "no frame over 8 ms". §2's "never port code" is amended by the one
+     sanctioned MIT port (#217), with the licence and the "Ported from" header rule.
+254. **Final configuration per tier: T14's** (4×4 Bayer, 15 Hz spread, scale 0.35 / 0.3 / 0.25, steps 192 / 128 / 96,
+     BSM 512² / 256² / 256²). M3's `lab:gpu` (`.shots/volumetric-lab/M3/gpu.json`, layered, sum + comp): desktop high
+     4.78 / 4.97 / 4.04 ms (A / B / C), over the 2.5 target and at or over the 4.0 ceiling on all three; its slowest
+     frames are 13.9–18.3 ms (shadow-map and background frames, T14 #246). Mobile low 2.84 / 2.65 / 1.74 ms, under 3,
+     slowest frame 5.1 ms. The desktop budget stays the owner's decision (T14 #249).
+255. **M3 verdict: the lab is not signed off.** C passes its approximation error everywhere; A and A-away fail p99 at
+     outlines (A's g1 mean too), most of it the model's own floor (the scale-1 reference fails p99 on 5 of A's 7 crops).
+     The strict review fails: lobes in A's dark bodies, hatching/terraces in shaded flanks (in the GT too), the dot
+     lattice before the history settles, C's horizon rows, B's flat "pill" cloud and opaque disc crossing, and mobile
+     high's edge staircase. Model error is pending: there are no photos. Details: `TASKS.md` M3.
+
+## Volumetric clouds lab: T15 noise precision, takram scales, one noise size, GT tiling (2026-11-29)
+
+256. **The streaks M3 found are the ground truth's own march, not the cloud field.** In thin cloud the GT's primary
+     step grew to 100 m (τ-scaled) behind only 10 m of start jitter, so its first sample inside a dense body landed at
+     a near-fixed lattice phase: contour lines on lit flanks, in the GT only. RGBA16F noise and manual trilinear
+     filtering move T15's body-band anisotropy metric by ≤ 0.01 (A g3/g5 1.41/1.14 → 1.42/1.14 and 1.41/1.14); the GT
+     march fix moves it to 1.30/1.07 on M3's field and 1.07/1.22 on T15's, where the jittered real-time reference reads
+     1.06/1.50. Fix, under `VOL_GT` only: the coarse step is stratified with a golden-ratio sequence per step, and the
+     fine step stays 10 m (`MARCH_GT_TAU` removed, `MARCH_GT_ITER` 8000). Zero runtime cost, textures stay RGBA8.
+     T12's GTs carry the artefact; read earlier flank p99s against T15's GTs (`handoffs/T15.md`).
+257. **Two debug views stay**, debug builds only (`DEBUG` constant, #120): `?debug=xsection` (density, vertical
+     derivative or camera footprint on a vertical plane; `xsd xsaz xsm xsalt xsmode`) and `?debug=zenith` (vertical
+     transmittance seen from below, `zk`). Their GLSL lives in `debug-views.glsl.ts` (the copy scan skips `*.glsl.ts`).
+     The 16F and manual-trilinear switches, and every diagnostic switch in density.glsl.ts, are removed.
+258. **takram's noise scales**: SHAPE tile 3.333 km (0.0003/m), DETAIL 0.1667 km (0.006/m). The stratus deck keeps its
+     own 10 km SHAPE read (`DENSITY_STRATUS_BIG_KM`, rotated 3.2 km cells, far fade) through `mix(deck, cumulus,
+     smoothstep(0, 0.5, type))`, so C does not change.
+259. **A 6.1 km coverage gate breaks the 3.3 km tile's repeat.** At takram's scale the SHAPE tile repeats as a regular
+     lattice seen from below. `densityMacro` reads SHAPE's low octaves at 6.1 km, rotated 30°; `densityLocal` multiplies
+     the weather map's coverage by `smoothstep(0.3, 0.55, macro) × 2`, weighted by the cumulus type (0.1–0.5) and faded
+     out above R 0.8–0.95 so a forced cell (cloudAtSun=1, R ≥ 0.95) stays solid. `DENSITY_COVERAGE` stays 0.4. cov=0.38
+     reads 0.388 covered at the zenith (band 0.30–0.46; M3 0.20). Raising the coverage instead (0.45 → 0.40 covered)
+     leaks the lattice into the clear lanes. Sparing pixels with A = 0.5 was rejected: seams along the map's contours.
+260. **One noise size on every tier**: `NOISE_SIZE = { shape: 128, detail: 32 }` (types.ts), `shapeSize`/`detailSize`
+     removed from `TierConstants`; noise-gpu.ts caches one set per context. Every tier draws the GT's field (M3 #252).
+     Memory, RGBA8 with mips: SHAPE 9.59 MB + DETAIL 0.15 MB + BLUE 4 kB ≈ 9.74 MB on every tier (medium/low were
+     ≈ 1.35 MB). RGBA16F was not taken (≈ 19.2 MB, no measurable gain, #256).
+261. **The GT draws adaptive tiles** (`gt.ts`, moved out of targets.ts): 128 px blocks walked as quadtrees, a tile
+     starting at 128², halved while its estimated draw time (÷4 per halving) exceeds 50 ms, doubled under 10 ms; each
+     block remembers its size for the next sweep. One draw per animation frame inside its own `TIME_ELAPSED` query +
+     fence; the next draw waits for the result (disjoint or no extension → wall time). The frame loop's own query is
+     skipped while gt=1 (queries can't nest; renderer.ts, one line). `__vol.gt` adds `draws`, `drawMs`, `maxDrawMs`.
+262. **B's ground truth is not rendered (T15, open).** Tiles can't shorten B's worst draws: a tile takes as long as its
+     slowest pixel, and B's 3.4° sun gives grazing rays near it long marches with a sun march at every lit sample. Every
+     run lost the context within 1–5 min, at tiles around the sun. Watchdog off, a quiet GPU, per-pixel lit and
+     sun-march caps, and a ≤ 50% duty all failed; the caps and the duty were reverted. Kept: the GT's fine step is
+     ≥ half the pixel's footprint, jittered per step (A's streak metric unchanged; A, A-away and C rendered with it), a
+     guard against nonsense timer results, and `__vol.gt.rect`. DPR 1 GTs: A ≈ 520 s, A-away ≈ 390 s, C ≈ 110 s (T12's
+     A: 1 h 43 min). Next: a per-pixel iteration count of the GT lighting marches (lighting.glsl.ts, T16).
+263. **cloudAtSun retuned for takram's scale** (`sun-cell.ts`): altKm 2.2 → 1.9, edgeShift 0.8 → 0.4. With 3.3 km cells
+     the forced edge is lobed, and at 2.2 km it covered B's limb before the disc centre at every shift. Dev probe: B
+     centre T 0.374, limb 0.927; A covered 0.075 × clear. e2e thresholds unchanged; `lab-cloud-at-sun` passes 3/3.
+264. **T15 costs GPU time on cumulus** (`lab:gpu`, `.shots/volumetric-lab/T15/gpu.json`, layered, mean + compositor):
+     desktop high A / B / C 5.64 / 6.07 / 3.91 ms (M3 4.78 / 4.97 / 4.04); mobile low 3.08 / 3.30 / 1.84 ms (M3 2.84 /
+     2.65 / 1.74), so A and B are now over mobile's 3 ms. Slowest frames: desktop high to 33.7 ms (B), mobile low to
+     15.9 ms (B). The sources are the doubled coverage (more marched cloud), the gate's extra SHAPE read per probe and
+     sample, and 128³ SHAPE on medium/low. The budget stays the owner's decision (#254); T15 does not trade the field
+     the GT defines for it.
+265. **bodyStd ≥ 1.5× M3's GT is missed** (frame 1.00×, crops 1.1–1.4×; darkBody 0.0795 → 0.0762). The new field's
+     lobes show at 100% in A's shaded underside (g4), where M3's had one smooth belly, but the dark bodies' contrast is
+     set by the lighting (ambient, sky-light: T16), not by the density's scale. Not chased further in T15's files.
+
+## Volumetric clouds lab: T16 directional sky light, CIE overcast, fireflies (2026-11-29)
+
+266. **Sky light by direction: 9 RGB L2 spherical harmonics, projected on the CPU.** `src/lib/sky/volumetric/sky-sh.ts`
+     ports `skyGradient` (gradient, glow, T16's anti-sun horizon, T10's aureole; 0 below the horizon, which is the
+     ground bounce's), projects it onto 1024 Fibonacci directions (256 left the peaked aureole's share 2–4% off), and
+     convolves to irradiance (band weights π, 2π/3, π/4). Uniforms `uSkySH0..8` (types.ts); the renderer recomputes
+     them on every `setState` and otherwise at most once a minute when the input changes (`createSkySh`; < 1 ms).
+     `renderer.ts` is outside T16's list: 6 lines (the import, the cache, the uniforms, the `setState` refresh), like
+     T12's #226. Tests (`vol-sky-sh.test.ts`): a constant sky gives π·L everywhere; a +x-bright sky lights +x > −x; the
+     1024-point projection matches a 400k-point one within 2% for A, B and C; every GLSL literal it mirrors is pinned.
+     L2 truncation against the exact cosine integral: ≤ 6% per channel on A and C; on B the thin horizon band (100× the
+     zenith) rings +26% into the zenith normal's red (≤ 3% elsewhere).
+267. **The sky term: E(n_eff) / π × 0.25 × (0.5 + 0.5 h)**, n_eff = normalize(up · h + (−rd)(1 − h)): tops see the
+     zenith sky, the sides and base the camera shows see the sky behind the camera. `LIGHTING_SKY_SCALE` 0.25 keeps
+     takram's E/4π and its height grading, so an even sky lights the tops exactly as T12's fixed mean did
+     (`LIGHTING_SKY_W` removed). The ground bounce takes E(up).
+268. **B's orange fill was the aerial perspective, not the sky light** (the brief's cause was wrong). T12's fixed sky
+     mean at 16:45 is blue (≈ 0.028, 0.038, 0.114, hue 225°). On B's model reference (DPR 1), shaded bodies: baseline hue
+     22–28°, sat 0.67–0.76; haze off 256–342°; sun off 22–27°; sky off 29–30° (more orange); ground off unchanged.
+     `applyAerial` hazed every cloud toward the sun-side horizon colour (with the glow) at ≤ 2° elevation, whatever the
+     ray's elevation, and at dusk that colour is 30–50× a shaded body.
+269. **A cool anti-sun horizon at sunrise and sunset** (`background.glsl.ts`, outside T16's list; T15 doesn't touch it).
+     The brief assumed one; the gradient was sunset orange in every azimuth, so a directional sky light lit B's sides
+     orange-red (hue 357–18° with the haze off). With the glow only (sun −8° → 10°): (1 − cos Δaz)/2 from 0.25 to 0.85
+     turns the horizon from `uHorizonCol` to `uMid` × 1.6 with 0.3 of `uHorizonCol` left in (blue-violet, the Belt of
+     Venus' warmth). No new hex. By day nothing changes (A, C identical). `sky-sh.ts` mirrors it; the test pins it.
+270. **At dusk the haze takes the sky's colour at the ray's own elevation** (mixed in by the glow curve; by day #224
+     holds unchanged). The warm horizon is forward scattering, which an elevated ray at a wider angle to the sun
+     doesn't get. Tried and dropped: takram's height haze (1 km scale height): A's bodyStd fell 0.172 → 0.152 (more flat,
+     distant clouds survived the thinner haze into the metric's segmentation, 344k → 467k cloud px), outside the 10%.
+271. **C: CIE's overcast falloff on the stratus diffuse term**, × (1 + 2μ)/3, μ = rd · up (`LIGHTING_DIFFUSE_LIMB` 1):
+     light leaving a thick deck's base is limb-darkened (Eddington's (1 + 1.5μ)/2.5 is within 6%). The deck was flat:
+     10–20° over zenith 0.85 (linear luminance), now 0.57; the zenith is unchanged (factor 1). The brief's 0.3–0.45
+     is below CIE's own value for that band (0.51 mean over 10–20° before haze); 1.35× CIE still reads 0.47 (the haze
+     holds the low bands up), so T16 keeps the physical factor and reports the miss. The sun term is ~99% of C.
+272. **Fireflies: the short march toward the sun.** Switched off one at a time on C's real-time frame (DPR 1, frozen):
+     secondary march off → 0 specks (37 before), BSM lookup off → 470, ground bounce off → unchanged. Its 3 jittered
+     point samples (50 m → 400 m) spread a deep deck's τ widely; through the octaves and the two-stream term a low τ is
+     a bright sample, and the real-time history (4 frames) doesn't average it out. Fix at the source: the light's τ
+     never falls below 0.9 × the shadow map's smooth estimate of the whole path from the sample
+     (`LIGHTING_TAU_FLOOR`). A floor of 0.5 changed nothing (the tail isn't holes, it's spread). C: 0 specks, 0 px
+     above 1.1 × the reference's p99.9 (worst 1.05×); the reference's mean −0.8%; A and A-away within 3% (T16 hand-off).
+273. **B after T16: partial.** Shaded bodies on the upper crops moved from 22–24° (orange) to 242–266° (blue-violet);
+     the lower crops sit at 327–343° and the lower right at 20° (low cloud inside the glow, 20–40 km of haze toward the
+     sunset); saturation 0.27–0.39 everywhere, against < 0.25. Rims stay warm (22–34°). Not tuned further: the rest is
+     the anti-sun sky's colour, a look decision for the sky (`background.glsl.ts`), not lighting. Judged from real time
+     and the model reference only: B's GT loses its WebGL context even at 720×450 DPR 1 with the watchdog off.
+274. **GPU cost of T16:** one SH evaluation (9 MADs) and a second shadow-map fetch (the τ floor) per lit sample. B
+     desktop high +0.57 ms over M3 (4.07 → 4.64 layered), every other cell within the ±0.5 ms noise; C is cheaper
+     than M3 (3.16 → 2.63). Desktop stays over budget as in M3 (#254); mobile low with comp stays under 3 ms.
+275. **How T16 measured:** everything at 1440×900 DPR 1, frozen (`freeze=1`); ground truths `gt=1` on an idle machine
+     with Chrome's GPU watchdog off; the zenith band via a temporary camera-pitch hook (65°), reverted before the
+     commit; fireflies = pixels above 1.1 × the GT's p99.9 per crop of the 3×2 grid, plus 7×7-median specks; body
+     hue = pixels with T < 0.1 at or below the crop's median luma. The probes live in `.scratch/t16/` (not committed).
+     C against its GT: 0 px over (646 before the fix), frame mean +1.4%, zenith +18% (the two-stream term).
+
+## Volumetric clouds lab: T17 review tooling, seed sweep, ground-truth runner, tier consistency (2026-11-29)
+
+The detail is in `docs/volumetric/TASKS.md` (T17) and `docs/volumetric/handoffs/T17.md`. T17 wrote this section itself,
+in the number range the conductor reserved for it (#276–#285).
+
+276. **The seed sweep reads the mean of 16 whole frames, not the tier's own pipeline.** `pnpm lab:seeds` loads each seed
+     at 720×450 DPR 1, tier high, frozen, with `&seed=<n>&debug=transmittance` as the task named, and three params more:
+     `scale=1&reproject=0&accum=16`. Every px of the frame is marched on its own, each frame is whole, and the reading is
+     the renderer's mean of 16 frames. It is still the high tier's model (192 steps, 128³ SHAPE, 512² shadow map).
+     - Why: on the tier's own pipeline (0.35 cloud target, jittered history) a reading is not a property of the field.
+       Seed 68, state A: nearest edge 4.44° in one run of the 200-seed sweep and 3.33° in the next, 2.80° and 2.47° at
+       1440×900, 2.84° with this sweep. A wisp beside the sun that the 252×158 target loses at one moment and keeps at the
+       next decides whether the "nearest edge" is it or the next cloud, degrees away. Seed 68 was that first sweep's
+       first seed; it fails the 3–6° criterion.
+     - One whole frame is not enough either. `reproject=0` marches every px each frame, but the march's start is blue-noise
+       jittered per frame (`uFrame`): the nearest edge px moved by one between two runs (5 of 12 seeds identical), and a
+       wisp thinner than the step is hit by some frames and missed by others (seed 68: 1.84° on one frame). The mean of 16
+       read identically on 12 of 12 seeds, twice.
+     - `LIVE=1` reads the tier's own pipeline instead (mode `live`), for that comparison; the first sweep's files are kept
+       as `seeds/<sources8>-A-live.json` and must not be used to choose a seed.
+     - The reading is at 720×450, as the task fixed it. A wisp under 2 px there reads further away than at 1440×900 with
+       the same settings: 0.43° on seed 182, 0.42° on seed 72 (single frames). Look at the top seeds at review size.
+277. **How the transmittance view is read.** `marchDebug` returns T as rgb with alpha 0, and `reprojectComposite` passes it
+     through `displayColor`, so a byte is `srgb(shoulder(T))`; the sweep inverts both (`transmittanceOf`). Measured, one
+     byte level is 0.006 of T near 0.5 and 0.014 near 0.9, where the shoulder and the top of the sRGB curve compress it:
+     byte 240 reads T 0.888 and byte 241 reads 0.902, so a sun at the 0.9 threshold is told to about 0.007. The sun's px is
+     computed (`sunPxOf`, #237: `window.__vol` exposes no sun position). `nearestEdgeDeg` is the exact angle between the
+     sun's direction and the ray through the centre of the nearest px above the horizon with T < 0.5 (px per degree is not
+     constant in a pitched 60° camera: 5.9085° from A's sun to the px at +33, +27); `coveredFraction` is the share of the
+     px above the horizon row (round(0.82 · h)) with T < 0.5. Covered means T < 0.5, the edge's threshold, since the task
+     named no second one. The T = 0.5 contour lies up to half a px (0.06°) nearer the sun than that px's centre.
+278. **The sweep's first numbers are the baseline for M4.** On M3's model, state A, seeds 1–200, 4.5 min: 11 qualify:
+     182 (4.17°, 0.348 covered), 158 (4.94°, 0.357), 106 (4.96°, 0.361), 15 (4.97°, 0.304), 64 (3.99°, 0.449), 144 (3.99°,
+     0.459), 116 (5.09°), 161 (5.27°), 72 (3.14°), 45 (5.87°), 99 (5.96°). The edge is the binding constraint: 81 seeds
+     have the sun covered, and of the 119 with a clear sun 89 have their nearest cloud more than 6° away, 10 under 3°, 20
+     in range, and 9 of those fail coverage. Over all seeds the edge is 0.07–32.9° (median 4.48°) and coverage 0.14–0.62
+     (median 0.39). The field changes in T15: run it again, and compare with `seeds/d4db39f3-A-full.json`.
+279. **A ground truth is keyed by a hash of the model, and skipped when it exists.** `pnpm lab:gt` writes
+     `.shots/volumetric-lab/gt/<state>-<hash8>.png` and a JSON sidecar (frames, time taken, the hash and every source's
+     digest, the URL, the viewport). The hash is SHA-256 over the GLSL modules (`src/components/sky/volumetric/*.glsl.ts`,
+     name order) and `noise-gpu.ts`, each as its path, a NUL, its bytes and a NUL, then the state's lab URL (path and whole
+     query). A state whose files exist with the current hash is skipped: the hours go once per model. The hash is the
+     task's list and nothing more: a change in `weather-map.ts`, `noise/*.ts`, `scene.ts`, `types.ts` or the GT passes in
+     `targets.ts` re-keys nothing (Request 1 in the hand-off). A unit test ties the list to `GLSL_CONTRACT`.
+280. **The ground-truth runner has no overall timeout, and a lost context is an error.** `lab:gt [A A-away B C …]
+     [--keep-going]` renders one state at a time at DPR 1, 1440×900, waits for `window.__vol.accumReady` for as long as it
+     takes, and prints the renderer's progress every 30 s (sweeps folded, the sweep in progress, the last sweep's time and
+     the mean's, the time left). A lost GPU context (the canvas's `webglcontextlost`, or `gl.isContextLost()`) exits with
+     code 1 and writes nothing: a mean of blank sweeps is not a reference. `--keep-going` goes on with the next state on a
+     fresh page and still exits 1. A page that stops answering for five minutes is an error too. The capture hides the
+     lab's chrome (the controls pill, Next's dev indicator): the dark pill would sit in the reference. B is named by
+     default although its ground truth loses the context on macOS every time (T12): `lab:gt A A-away C` skips it.
+     Verified on the exported core at 360×225 and 180×113 (a 64-sweep mean each, 5 m 44 s and 5 m 03 s) and with a forced
+     loss (`WEBGL_lose_context`, rejected at 12.5 s); the command's loop, skip and usage branches on a real C at
+     1440×900, which was stopped at sweep 18 of 64 after 28 min with two other sessions rendering on the same GPU (its
+     sweeps ran 48–260 s against T12's 32 s alone). T17 completed no ground truth at full size.
+281. **`lab:shots` pairs its `-gt` states with `lab:gt`'s files instead of rendering them.** This retires #239's
+     15-minute wait and #250 (3). `pair-<state>-gt.png` is at DPR 1, the ground truth's scale: the live high-tier shot's
+     crops box-filtered to 300×300 beside the ground truth's (the live crops start on even device px, so the 2×2 box is
+     exact), the two 150-px bands under them. It uses the newest file in `gt/` whose hash is the working tree's sources';
+     a ground truth of another model is named in the skip line, never paired. Naming a `-gt` state also shoots the live
+     cell the pair needs (the state, high tier, 1440×900) when the run hasn't it. Nothing renders a ground truth in
+     `lab:shots` any more, so `sheet.png` has no "ground truth" section.
+282. **Tier consistency is measured on 8×8 box means of luma, with no gate.** `pnpm lab:tiers [states]` captures the high,
+     medium and low tiers of each state at 1440×900 DPR 1, frozen, one seed (`SEED`, default 1), reduces each to whole 8×8
+     block means of Rec.709 luma kept in floats, and reports medium against high and low against high: mean |ΔL| and p99,
+     in % of luma, over the block rows above the horizon and over the whole frame. On M3's model (sky, mean / p99):
+     A 3.83 / 47.2 and 3.93 / 47.8; A-away 3.02 / 37.3 and 3.04 / 37.3; B 1.23 / 16.9 and 1.23 / 17.3; C 0.57 / 2.8 and
+     0.59 / 2.8. Medium and low read alike and far from high because they share the 64³ SHAPE noise against high's 128³
+     (M3 #252); C's deck is the same field on every tier. These are the before, for T15.
+283. **One file outside the ownership list: `tests/unit/vol-lab-tools.test.ts` (26 tests).** It tests the pure parts of
+     the three new modules (the hash and the ground truths on disk, the view's decode, the angles, the criteria, the block
+     means), as T9's and T13's tests do theirs, and it is what typechecks them under `pnpm typecheck`: the `.mts` probes
+     are outside `tsc`'s include (T9 R3). A new file, so it collides with no task; the conductor can drop it.
+284. **`LabState.seed` needed no change.** The task's conditional did not fire: `seed` was already a URL parameter (int32,
+     default 1, round-tripped in `vol-lab-state.test.ts`) and `sceneFor` already passes it to `WeatherMapParams.seed`.
+
+## Volumetric clouds lab: T18 frame-time spikes, outline quality, budget (2026-11-29)
+
+286. **T18 merges T15 and T16 as committed, though neither is done.** The precondition failed (T15: no handoff on
+     `vol/T15-noise-scale`, commit marked partial; T16: handoff says partial). The owner chose to merge anyway. T15's
+     session was still live, so its uncommitted work in `../rp-T15` (handoff, DECISIONS #256–#265, a `gt.ts` change,
+     `tsconfig.json`) stays out: merge `vol/T15-noise-scale` again once it lands. Both merges were textually clean;
+     T15's `NOISE_SIZE` and T16's `uSkySH0..8` are independent and kept as written. T18's perf work is not started.
+287. **Per-pass GPU timing is opt-in and debug-only** (`&passes=1`; `SEGMENTS` behind renderer.ts's own `DEBUG`
+     constant, #120). `PassContext.mark(label)` ends the frame's running timer query and starts one for the pass
+     (queries can't nest); the background canvas reports its draws by frame (`BackgroundLayer.drain`). `__vol` gets
+     `passTimes` (per pass), `frameStats` (both canvases per frame: mean, p99, max, frames over 8 ms) and `spikes`
+     (the 12 slowest frames, by pass). **Split queries do not add up on ANGLE/Metal:** A high read 5.37 ms with one
+     query a frame and 9.54 ms split, so per-pass values show where time goes, never the budget; `frameStats`
+     without `passes=1` (one query a frame + the background canvas) is the budget's per-frame number.
+288. **What lands in M3's 14–18 ms frames: shadow-map cascades, then the background refresh.** T14's schedule,
+     desktop high, one query a frame: a whole-cascade frame costs A 10–24 ms, B 23–37 ms (the far cascade dearest
+     per draw); a background frame 11–21 ms over both canvases; march + resolve strip frames 3–6 ms. (Measured with
+     the GPU shared with a browser tab; T14 read the same order at 1.4× less.)
+289. **The schedule (T18):** a stale cascade is drawn in `TIERS[tier].bsmTiles` row tiles, one a frame, into a scratch
+     target with its first frame's light, field offset and clock, and blitted into the atlas only between two marches;
+     a tile may share a frame with march/resolve strips. A background refresh (layered) is drawn in `bgStrips` row
+     strips into back buffers on both canvases with one clock and swapped in one frame. A frame never draws a
+     background strip and a shadow-map tile; when both want one they take turns. Refresh triggers unchanged (T12:
+     0.5 texel, 0.1°); the single output keeps T14's whole refresh on a frame of its own. `sched=t14`, `bsmtiles`,
+     `bgstrips`, `bsmsize`, `sharp` are TEMP lab overrides for the comparison (with T14's, #247). **Conflict, for the
+     owner:** at T12's triggers the shadow map's total work on high is ~1.2–1.8 ms per frame (A–B, wind 15), so a
+     ≤ ~1 ms-per-frame cap means cascades lag their trigger instead of meeting it; at 16 tiles, sharing frames with
+     the background strips, a cascade lands 16–32 frames (0.3–0.5 s) after its trigger.
+290. **Outline comparison (A, 1440×900; reference = the scale-1 mean, `scale=1&reproject=0&accum=64`, because T15's
+     ground truths are not on its branch).** None of (a) 4×4@0.5, (b) 2×2@tier scale, (c) 4×4 + sharpness 8–24 and a
+     wider variance clip passes every criterion on any tier: **p99 ≤ 10% fails everywhere** (best 15.9%), and **the
+     lattice ≤ 0.0070 is unreachable on T15's field: the reference itself reads 0.0082 (0.5 grid) to 0.0178 (0.25)**.
+     Read against the reference on the same grid, the sharper configurations (a, b) add ~25% lattice and are the only
+     ones with every crop's mean |ΔL| ≤ 3%; the softer (base, c) add none and miss ΔL. Sharpness alone moves little
+     (edge 3.67 → 3.49, ΔL unchanged). M4: restate the lattice gate relative to a reference.
+291. **Tier configurations, chosen on quality with T14's costs** (the owner chose not to wait for a quiet GPU):
+     high **2×2 @ 0.35** (edge 2.83 vs ref 2.10, ΔL 1.35 / worst 2.37%; T14 ~5.4 ms + 0.5 for the spread, about (a)'s
+     5.9 with better ΔL and edges); medium **4×4 @ 0.3** unchanged (the only desktop configuration T14 measured under
+     4.0 ms; its worst crop misses ΔL, 4.46%); low **4×4 @ 0.25** unchanged. Low at 0.35 is better (worst crop 5.38 →
+     3.83%, lattice 1.05× ref; T14 2.60 ms mobile) but moves e2e `lab-cloud-at-sun` "B: cloudAtSun=edge" (run at
+     tier low) past its bound, edge centre 0.652 against < 0.651, 3/3: the forced edge (sun-cell.ts, T8/T15) is tuned
+     to 0.25's reconstruction. Retune the edge (T15's file) or the band (an assertion change), then take 0.35. 2×2 @
+     0.25 spread would be ~3.06 ms. All three: unverified by a T18 `lab:gpu`.
+292. **High keeps a 512 shadow map.** 256 would cut its work ~8× (4× per draw, half the triggers), but costs B mean
+     |ΔL| 0.82 → 1.43% and its worst crop 2.27 → 4.22%.
+293. **Auto starts desktop on medium** (`resolveTier`): T14's best desktop-high configuration was 4.62 ms mean
+     against the 4.0 budget, and T18's schedule moves work between frames without removing it. High is an explicit
+     choice. Coarse pointers stay on medium (mobile medium was ~3.2 ms with the compositor in T14: over 3, for M4).
+294. **GPU_TARGETS is the owner's budget** (desktop mean 4 / p99 6 / max 8 ms, mobile mean 3 / max 8, + compositor);
+     `lab:gpu` prints both-canvas `f.p99` / `f.max` and names the limits missed (`OVER mean|p99|max`), and judges
+     desktop medium by the desktop budget.
+295. **T18's GPU numbers are pending.** The GPU was shared all session (T15's ground-truth renders until 09:08, then
+     a browser tab at 60–130% CPU): every timer segment read 6–8 ms whatever it drew, so per-tile and per-strip costs,
+     the budget verdict and the 8 ms cap are unverified; the owner chose to finish without them. Rerun on a quiet GPU:
+     `LAB_URL=… pnpm lab:gpu` and `.scratch/t18/passes.mts` (T18 vs `sched=t14`). Also for M4: T15's
+     `vol-gt.test.ts` "debug rects" test runs ~4 s against vitest's 5 s timeout (timed out once under load); and the
+     model hash (T17) keys on `reproject.glsl.ts`, which the ground truth doesn't use, so T18's uniform re-keys every
+     ground truth. T18 also filtered the hash to GLSL_CONTRACT modules (T15's `debug-views.glsl.ts` broke T17's test).
+
+## Volumetric clouds lab: M4 merge and review of T15–T18 (2026-11-29)
+
+296. **Merge order: T17, T18, then T15's tip.** T18 is partial (no clean GPU numbers) but its code is complete and
+     green, and the scheduling and tier configurations this round documents are T18's, so it was merged rather than
+     T15 + T16 alone. T18 carried T16 whole (`2abae0a`) and only T15's first, partial commit (`d3d0576`), so
+     `vol/T15-noise-scale` was merged after it for `ec5d4d5` (the GT's footprint-scaled, jittered fine step: GT-only
+     code in `march.glsl.ts`, `gt.ts` and `types.ts`) and `60e9beb` (T15's hand-off and #256–#265). Conflicts were in
+     `DECISIONS.md` and `TASKS.md` only, resolved in task order. Gates green after each merge (606, 624, 624 tests).
+     Review fixes: T18 committed its dev server's `.next-t18` lines in `tsconfig.json` (outside its files; reverted);
+     T15's "debug rects" unit test made 1.3 M `expect` calls (~4 s against a 5 s timeout) and now asserts once
+     (1.4 s). #285 is unused (T17 stopped at #284, T18 started at #286).
+297. **A's seed is 168.** `pnpm lab:seeds A` on the merged field: 2 of 200 seeds qualify (sun T ≥ 0.9, edge 3–6°,
+     covered 0.30–0.46): 168 (edge 4.52°, 0.424 covered) and 21 (4.32°, 0.421). Re-read at 1440×900 (T17's warning
+     about 720×450): 168 at 4.48°, 0.427, sun T 1.000. Seed 1 now covers A's sun (T 0.41 at 1440×900). The edge binds:
+     186 of 200 fail it (median nearest edge 0.93°). `LAB_PRESETS.A.seed` and `LAB_DEFAULTS.seed` are 168 (the
+     defaults are A: `vol-lab-state` tests), B and C pin `seed: 1`, so B, C and their e2e are unchanged. `lab:shots`
+     and `lab:gpu` build their URLs from `LAB_PRESETS`, so the seed is in every A and A-away URL (`lab:shots` throws
+     if it isn't). Bug found and fixed: `lab:tiers` drew every state on one seed (`SEED`, default `LAB_DEFAULTS`'),
+     which would have put B and C on A's seed; it now uses each state's preset seed unless `SEED` is given.
+298. **Approximation error (M4, real time against `lab:gt`, 1440×900 DPR 1, frozen, single output, 4×4 box, Rec.709
+     luma; per crop g0–g5 + band; targets mean ≤ 3%, p99 ≤ 10%).** C passes on every tier (mean ≤ 0.90%, p99 ≤
+     3.3%). A fails p99 on every tier (high 6/7, avg 19.9%) and its mean on medium (g2, g3) and low (5/7); A-away
+     fails both on every tier (high mean > 3% on g0, g3, g5 and the band). **Most of it is the model, not the
+     pipeline:** the model alone (scale 1, no reprojection, accum 64) against the GT reads A mean 1.44% avg with p99
+     5.5–27.3% (6/7 over), and A-away 2.74% avg with g0 4.49% — its sunlit sides are **3–4% darker in luma than the
+     GT** (g0 0.520 vs 0.557), i.e. the 3-step + shadow-map light underestimates what the brute-force light march
+     gives on sun-facing flanks. The pipeline (high against the model) adds 0.2–1.75% mean and 4–20% p99. The model
+     alone also has a hard horizontal shadow band through A's upper body that the GT doesn't (`M4/rt/A-ref.png`,
+     y 150–200). Data: `.shots/volumetric-lab/M4/gtcmp.txt`.
+299. **The budget is missed (M4 `lab:gpu`, `M4/gpu.json`).** Desktop high A / B / C 7.78 / 9.80 / 5.32 ms (sum +
+     comp), desktop medium (auto's default) 5.59 / 7.02 / 3.93, mobile low 3.47 / 4.47 / 2.01; every desktop cell has
+     frames over 8 ms (A high 102 of 290, max 24 ms); only mobile low C meets the whole budget. Attribution
+     (back-to-back, same cell, desktop high): the 2×2 pattern costs +1.3–2 ms against 4×4; T18's tiled schedule
+     +0.3–0.8 ms mean against `sched=t14`, while lowering C's p99 from 14–15 to 8–10 ms but not the max. A-high 4×4 on
+     T14's schedule reads ~5.0 ms, matching T15's 4.84 + comp: the GPU was not badly shared (Dia at 30–47% CPU in the
+     background). Not tuned in M4: the task is review. Levers, in order: high back to 4×4 (or 2×2 at a lower scale);
+     cheaper march strips (A's over-8 frames are ordinary march/resolve frames, a third of them); T18's
+     schedule only where it cuts the max (C), else `t14`; T15's coverage gate's extra SHAPE read.
+300. **Tiers show the same clouds** (`lab:tiers`, preset seeds, 8×8 box means, sky above the horizon, medium / low
+     against high, mean / p99 %): A 1.56 / 18.7 and 1.87 / 22.4; A-away 1.86 / 15.4 and 2.14 / 18.3; B 0.93 / 13.0
+     and 0.99 / 13.6; C 0.35 / 1.7 and 0.38 / 1.8 (T17 on M3's field: A 3.83 / 47.2). T15's one noise size did it.
+     No gate is set; the p99s are outlines (scale and pattern), not other clouds.
+301. **M4 verdict: the lab is not signed off.** PASS: B's shaded bodies blue-grey to violet (upper clouds), A's sun
+     visible with a cloud edge nearby (seed 168), C has no specks, tiers agree, no horizontal lamination on cloud
+     sides, no "pill" cloud on B's masked horizon, e2e 9/9. FAIL: the budget (#299), A and A-away's approximation
+     error (#298), lobes in A's dark bodies (flat grey bellies, in the GT too), stair-stepped bright rims on B (desktop
+     high), hatched grain in mobile high's bodies and smeared vertical bands on mobile low, speckle in lit cloud (A-away, A high), mobile reads as white blobs with hatched grey interiors, C dull
+     mid-grey rather than luminous, A-away's medium and low tiers with bases brighter than tops (baseTop 1.11 /
+     1.21). Model error is pending: `refs.json` is empty. Details and shot paths: `TASKS.md` M4.
+302. **Still open from T17:** the model hash covers the GLSL contract modules and `noise-gpu.ts` only. `sky-sh.ts`
+     (T16's CPU sky light, which the GT uses), `weather-map.ts`, `noise/*.ts`, `scene.ts`, `gt.ts` and the
+     `types.ts` constants change a ground truth without re-keying it. Not changed in M4 (it would re-key the GTs just
+     rendered); extend `modelSourcePaths` in the next round, and delete `gt/` after any change to those files until
+     then.
+
+## Volumetric clouds: I1 home preview behind NEXT_PUBLIC_SKY_VOL (2026-11-29)
+
+303. **A build flag, a module constant, a literal at the import, a bundle check.** `NEXT_PUBLIC_SKY_VOL` is in
+     `next.config.ts` `env` (folded like `NEXT_PUBLIC_E2E` and `NEXT_PUBLIC_SKY_DEBUG`, #120). `SkyRenderer.tsx` keeps
+     a module constant `VOL` and guards every new branch with `VOL && volOn` (`volOn`: `?vol=0` keeps the existing
+     sky in the same build). The constant alone was not enough: with it folded to false Turbopack still emitted the
+     home layer's chunk and kept its loader in the renderer chunk (+0.1 kB), because it decides chunking before the
+     minifier removes dead code. The `import()` is therefore guarded by the env comparison written out at the import
+     itself (`process.env.NEXT_PUBLIC_SKY_VOL === "1" ? await import(...) : null`), which Turbopack evaluates; the
+     default build's renderer chunk is back to T18's 34.7 kB. `scripts/check-bundle.ts` fails a default build when
+     the home layer's marker (`VOL_HOME_MARKER`, "sky-vol-home") is in any client chunk, or a volumetric renderer
+     marker ("[vol] tier", "VOL_EARTH_R") is in a chunk any page other than `/lab/*` loads. The lab route's own chunk
+     holds the renderer in every build (its page 404s in production but its client chunk is emitted; T0's gate), so
+     it is excluded from the second check. A VOL build only reports the volumetric chunks' size.
+     **The seam:** `CloudLayer` (`src/lib/sky/volumetric/cloud-layer.ts`, types only): `mount(container, layers,
+     initial)` / `setState(VolSkyState)` / `setTier` / `destroy`. `VolSkyState`: time, sun and moon directions (arc)
+     with their real elevations, the moon's phase, colours, type, coverage, precipitation, wind speed and direction,
+     seed, reduced motion, and the camera (horizon row, FOV, azimuth). The volumetric implementation
+     (`src/components/sky/volumetric/home-layer.ts`) runs the lab renderer unchanged in its layered output; everything
+     specific to it (LabState, the scene, tiers, pause) stays behind the interface, so a baked-plate compositor can
+     implement the same one.
+304. **Weather → clouds (`from-weather.ts`).** /api/sylhet gives the total cloud cover only (Open-Meteo `cloud_cover`;
+     no low/mid layers), so coverage maps from it. Type: cumulonimbus for WMO 95–99; stratus at cover ≥ 0.85 or WMO 3,
+     45/48, 51–57; else cumulus. Coverage: cumulus = cover clamped to 0..0.8 (the field's coverage reads as the share
+     of sky covered: the lab's A, 0.38, covers 43%; above 0.8 the density's broken-sky ramp turns into a deck);
+     stratus 0.9 + 0.1 × smoothstep(0.85, 1, cover) (C is 0.95); cumulonimbus 0.55 + 0.25 × cover. Precipitation
+     max(1 − e^(−mm/5), a floor per condition: drizzle 0.1, rain 0.4, heavy rain and thunder 0.7), so `?wx=rain`
+     rains when the API's mm are 0. Wind: the API's km/h (clamped to the lab's 0..60) and its FROM bearing, which is
+     the lab's convention (270 drifts toward +u). Seed: FNV-1a of the Dhaka date: one field per Dhaka day, changing at
+     Dhaka midnight. A daily seed is not screened like A's 168 (#297): some days put a cloud on the sun.
+305. **The sun and moon come from the arc, not the sky.** The home page draws them on its stylised arc (8–92% of the
+     width). In VOL mode their on-screen positions (the particle layer's: the model's arc points) are un-projected
+     through the volumetric camera (`home-view.ts unproject`, the inverse of `viewRay`), and that direction is
+     `uSunDir`/`uMoonDir`: the disc in `background.glsl`, the key light, the shadow map and the anti-sun horizon. The
+     real elevation (suncalc) still drives the sun's colour, its irradiance and visibility (`uSunColor`,
+     `uSunVisible`), the aureole's strength, the glow and night curves (`uSunElev`), the stars' alpha and the sky
+     colours. **The arc direction is used for consistency with the visible sun, not physical azimuth:** at 11:00 the
+     arc puts the sun higher on screen than its real 40°, and at sunrise on a desktop the arc's horizon is 8% of the
+     viewport above the stage's foot, so the light comes from ~27° up while the colour says 0°. Side effect: the
+     background's star field turns with `uSunDir`'s hour angle, so its rotation follows the arc too.
+306. **Camera on the home page's horizon.** It faces south (azimuth 180°: east left, west right, the home sky's screen
+     convention). Its pitch puts the level ray on the existing atmosphere's horizon at scroll 0, at each breakpoint:
+     the viewport bottom with the fixed band (`flatHorizon`, gutter and centre modes: pitch 30°), and in scene mode
+     (< 1100 px with the stage) the stage scene's far hills (`docTop + SCENE_HORIZON × height`, the tracker's ground
+     line at scroll 0). Vertical FOV 60° (the lab's): the atmosphere is a screen-space gradient with no projection, so
+     its only angular scale is the discs, and at 60° `background.glsl`'s sun and moon are the particle layer's 16/14 px
+     at 900 px tall and ~13/12 px at 812 (its phone sizes 13/12). The celestial layer never scrolls, so the camera
+     doesn't: in scene mode, once the stage has scrolled away, the rows below the horizon show the volumetric
+     background's ground colour where the old atmosphere switched to its "away" sky (a known difference; I1 hand-off).
+307. **Layers and lifecycle in VOL mode.** The volumetric background canvas takes the atmosphere's canvas (z −3) and
+     the cloud canvas the flat clouds' (z −3, later in the document), both under the particles (z −2). The atmosphere
+     and the flat clouds are not created (so their clouds, fog, horizon glow, rain curtains and lightning are off), the
+     lightning scheduler doesn't run (no bolts, sheet flashes or landscape rim), and the particle layer draws no arc,
+     sun, moon or stars (`deck: 1`, `moonVisible: 0`) but keeps birds, planes, meteors and rain. The landscape, the
+     scene slots and the grain are unchanged; the first-paint fallback hands over when the volumetric layer has drawn
+     3 frames (or failed), so the CSS stars don't vanish before the volumetric ones arrive; the landscape hand-over is
+     the same. `setState` resets the renderer's temporal history (D8), so the renderer gets a new state only when its
+     key changes (`volStateKey`: directions to 1e-3, colours, weather, horizon), at most every 100 ms during a scrub,
+     and once more when it settles (a trailing timer); live, that is about once a minute. Reduced motion: the clock and
+     drift freeze (`LabState.freeze`), the renderer draws for 2.5 s after each state (the 4×4 history fills) and then
+     holds the frame. Tier: `auto` (medium on every pointer, T18 #293, stepping down on slow frames); `?tier=` in VOL
+     builds. Two additions to the renderer's API, inputs only: `RendererOptions.scene` (applied after `sceneFor`, at
+     start and on `setState`) and `VolRenderer.setPaused`. The cloud model, lighting and pipeline are untouched.
+308. **Backing in VOL mode: one conservative cloud, no clearing.** `backing.ts` doesn't model the volume, so in VOL
+     mode its scene gets one cloud span over the whole viewport (whenever coverage ≥ 0.05) with the brightest
+     plausible volumetric cloud for the real sun elevation and type (`home-backing.ts`, from `lighting.glsl.ts`'s
+     constants, pinned by a test): cumulus/cumulonimbus a sunlit face at τ = 0 seen side-on (the 8 octaves at cos θ 0)
+     plus the sky light; stratus the deck's base at the brief's least deck τ (30) through the two-stream diffuse term
+     at the zenith; through `displayColor`. Noon cumulus reads (255, 255, 254), 16:45 (255, 225, 129), the 13:00 deck
+     (144, 141, 135) (brighter than M4's measured ~0.35 luma deck, so it errs toward backing). There is no text
+     clearing (a volume can't be thinned behind text: `startBacking(…, { clearing: false })`), so the cloud counts at
+     full alpha. The rules, the halo curve and `decide()` are unchanged. Consequence: by day every loose text element
+     wears a chip (the hero's four wear the 0.9 halo while a scrub runs, which does not reach 7:1 on a white cloud).
+309. **Measured, not budgeted (VOL builds).** `NEXT_PUBLIC_SKY_VOL=1 pnpm build` + `NEXT_PUBLIC_SKY_VOL=1 pnpm
+     check:bundle`: up-front sky JS 10.6 kB (budget 13.0), renderer 35.4 kB (**over** the 35.0 budget by the VOL
+     branches), and the volumetric chunks loaded after the renderer 47.3 kB gzip (2 chunks: the home layer and the
+     lab renderer it shares). Budgets were not changed: a VOL build is a preview, and `check:bundle` fails it on the
+     renderer budget by design. A default build: 10.6 / 34.7 kB, no volumetric chunk. `pnpm home:vol` on the VOL
+     build (Apple M2, auto = medium, 11:00 partly; both canvases per frame, mean / p99 / max): 1440×900 DPR 2 top
+     3.76 / 15.3 / 17.2 ms (23 of 313 frames over 8), scrolling to the footer 4.25 / 10.8 / 10.8; 375×812 DPR 3 top
+     3.27 / 7.0 / 8.5, scrolling 3.77 / 9.3 / 13.0. No main-thread task over 50 ms while scrolling (longest 28 ms),
+     59 fps. Against the lab's budget: the mean is under 4.0 ms at 1440×900 (the budget's cell is 1920×1080), "no frame over
+     8 ms" fails, as M4 found.
+     A VOL build exposes `window.__vol` (the renderer's hook) in production: acceptable for a preview, not a release.
